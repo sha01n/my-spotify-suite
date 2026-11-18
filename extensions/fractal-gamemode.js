@@ -111,8 +111,20 @@
             [0.58, 0.22, 0.95]
         ],
         rafId: null,
+        timerId: null,
         hudIdleTimer: null
     };
+
+    function stopRenderLoop() {
+        if (STATE.rafId) {
+            cancelAnimationFrame(STATE.rafId);
+            STATE.rafId = null;
+        }
+        if (STATE.timerId) {
+            clearTimeout(STATE.timerId);
+            STATE.timerId = null;
+        }
+    }
 
     function isAnyVisualActive() {
         return (STATE.fullscreenOpen || STATE.liveBgOpen) && !STATE.gameMode;
@@ -372,11 +384,20 @@
             border: 1px solid rgba(255, 255, 255, 0.14) !important;
             box-shadow: 0 12px 32px rgba(0, 0, 0, 0.82) !important;
         }
-        /* Keep hover tooltips lightweight (zero blur / zero heavy shadow) so Play-button hover never stutters */
+        /* Keep hover tooltips lightweight (zero blur / zero heavy shadow / zero fade animation) so Play-button hover never stutters */
         body.agy-live-bg .tippy-box,
+        body.agy-live-bg .main-contextMenu-tippy,
+        body.agy-live-bg [role="tooltip"],
         body.agy-live-bg [data-floating-ui-portal] > div {
             --background-elevated-base: rgba(16, 17, 26, 0.97) !important;
             --background-base: rgba(16, 17, 26, 0.97) !important;
+            animation: none !important;
+            transition: none !important;
+            box-shadow: 0 4px 14px rgba(0, 0, 0, 0.55) !important;
+        }
+        /* Isolate card hover style/layout recalculations inside main view */
+        body.agy-live-bg .Root__main-view {
+            contain: layout style !important;
         }
         body.agy-live-bg #search-dropdown [role="row"]:hover,
         body.agy-live-bg #search-dropdown [aria-selected="true"],
@@ -1350,9 +1371,29 @@
         return true;
     }
 
-    function renderLoop(now) {
+    function scheduleNextFrame(targetFps) {
         if (!isAnyVisualActive() || document.hidden) {
-            STATE.rafId = null;
+            stopRenderLoop();
+            return;
+        }
+        if (STATE.fullscreenOpen || targetFps >= 55) {
+            STATE.rafId = requestAnimationFrame(renderLoop);
+        } else {
+            // Avoid 240Hz empty rAF wakeups in Live BG mode: sleep until ~4ms before next target VSync
+            const waitMs = Math.max(4, Math.floor(1000.0 / targetFps) - 4);
+            STATE.timerId = setTimeout(() => {
+                STATE.timerId = null;
+                if (isAnyVisualActive() && !document.hidden) {
+                    STATE.rafId = requestAnimationFrame(renderLoop);
+                }
+            }, waitMs);
+        }
+    }
+
+    function renderLoop(now) {
+        STATE.rafId = null;
+        if (!isAnyVisualActive() || document.hidden) {
+            stopRenderLoop();
             return;
         }
 
@@ -1366,13 +1407,11 @@
 
         const minFrameInterval = 1000.0 / targetFps;
         const elapsedMs = now - STATE.lastDrawTime;
-        // 1.5ms tolerance aligns cleanly with hardware VSync intervals (no judder!)
         if (elapsedMs + 1.5 < minFrameInterval) {
             STATE.rafId = requestAnimationFrame(renderLoop);
             return;
         }
 
-        // Advance accumulator cleanly to prevent drift & uneven frame pacing
         if (elapsedMs > minFrameInterval * 2.5 || STATE.lastDrawTime === 0) {
             STATE.lastDrawTime = now;
         } else {
@@ -1386,10 +1425,10 @@
         if (!canvas) return;
         if (!gl && !initWebGL(canvas)) return;
 
-        // Higher resolution in Lightspeed Stars mode so star streaks look razor-sharp!
+        // Read window.innerWidth/Height (fixed inset:0) so we NEVER force a DOM layout reflow on React hover updates!
         const baseScale = STATE.shaderMode === 2 ? (STATE.fullscreenOpen ? 0.85 : 0.55) : (STATE.fullscreenOpen ? 0.72 : 0.36);
-        const w = Math.max(64, Math.floor(canvas.clientWidth * baseScale));
-        const h = Math.max(64, Math.floor(canvas.clientHeight * baseScale));
+        const w = Math.max(64, Math.floor(window.innerWidth * baseScale));
+        const h = Math.max(64, Math.floor(window.innerHeight * baseScale));
         if (canvas.width !== w || canvas.height !== h) {
             canvas.width = w;
             canvas.height = h;
@@ -1416,7 +1455,7 @@
         gl.uniform3fv(uniforms.col3, STATE.currentColors[2]);
 
         gl.drawArrays(gl.TRIANGLES, 0, 6);
-        STATE.rafId = requestAnimationFrame(renderLoop);
+        scheduleNextFrame(targetFps);
     }
 
     // =========================================================================
@@ -1441,10 +1480,7 @@
             document.body.classList.remove("agy-live-bg", "agy-fullscreen-open");
             document.getElementById("agy-btn-vis")?.classList.remove("active-vis");
             document.getElementById("agy-btn-livebg")?.classList.remove("active-livebg");
-            if (STATE.rafId) {
-                cancelAnimationFrame(STATE.rafId);
-                STATE.rafId = null;
-            }
+            stopRenderLoop();
             return;
         }
 
@@ -1473,14 +1509,13 @@
 
         if (isAnyVisualActive()) {
             fetchTrackAudioAnalysis();
-            if (!STATE.rafId) {
+            if (!STATE.rafId && !STATE.timerId) {
                 STATE.lastDrawTime = 0;
                 STATE.lastStepTime = performance.now();
                 STATE.rafId = requestAnimationFrame(renderLoop);
             }
-        } else if (STATE.rafId) {
-            cancelAnimationFrame(STATE.rafId);
-            STATE.rafId = null;
+        } else {
+            stopRenderLoop();
         }
     }
 
@@ -1994,10 +2029,9 @@
     window.addEventListener("blur", () => { STATE.windowFocused = false; });
 
     document.addEventListener("visibilitychange", () => {
-        if (document.hidden && STATE.rafId) {
-            cancelAnimationFrame(STATE.rafId);
-            STATE.rafId = null;
-        } else if (!document.hidden && isAnyVisualActive() && !STATE.rafId) {
+        if (document.hidden) {
+            stopRenderLoop();
+        } else if (!document.hidden && isAnyVisualActive() && !STATE.rafId && !STATE.timerId) {
             STATE.lastDrawTime = 0;
             STATE.lastStepTime = performance.now();
             STATE.rafId = requestAnimationFrame(renderLoop);
