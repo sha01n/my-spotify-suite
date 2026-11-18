@@ -719,9 +719,27 @@
             --spice-main-elevated: rgba(14, 15, 24, 0.97) !important;
             background: rgba(12, 13, 21, 0.96) !important;
             background-color: rgba(12, 13, 21, 0.96) !important;
-            backdrop-filter: blur(20px) saturate(140%) !important;
             border: 1px solid rgba(255, 255, 255, 0.14) !important;
             box-shadow: 0 22px 54px rgba(0, 0, 0, 0.92) !important;
+        }
+
+        /* macOS Artist hero banner fade & sticky topbar on scroll */
+        body.agy-mac.agy-live-bg .rNhPk8iGmvxkU82dVG3J,
+        body.agy-mac.agy-live-bg .KDVkixMAK9txuq4yFcRO {
+            -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 68%, transparent 100%) !important;
+            mask-image: linear-gradient(to bottom, #000 0%, #000 68%, transparent 100%) !important;
+            background: transparent !important;
+            background-color: transparent !important;
+        }
+        body.agy-mac.agy-live-bg .dQUQlg5MGwsvDM_9zhO4,
+        body.agy-mac.agy-live-bg .zQc1cxWaIYDl5ivZUhjg {
+            opacity: clamp(0, calc(1 - var(--scroll, 0) * 1.4), 1) !important;
+        }
+        body.agy-mac.agy-live-bg .main-topBar-container:has(.IT9_PsT7NvgOqEQjYkPs) .main-topBar-background {
+            background: rgba(10, 11, 18, 0.95) !important;
+            background-color: rgba(10, 11, 18, 0.95) !important;
+            background-image: none !important;
+            opacity: 1 !important;
         }
 
         /* macOS Lyrics View & Cinema Mode (zero colored overlays, black outline, or right-sidebar seam) */
@@ -761,12 +779,12 @@
             background-color: transparent !important;
         }
         body.agy-mac.agy-live-bg .BKBhMtk7_HSsKiFLJtC_,
-        body.agy-mac.agy-live-bg .Root__lyrics-cinema:has(.bm5I7yGVN8NXt6vH9eiC) {
+        body.agy-mac.agy-live-bg.agy-cinema-lyrics .Root__lyrics-cinema {
             background-color: rgba(8, 9, 15, var(--agy-panel-alpha, 0.38)) !important;
             border-radius: 8px !important;
         }
-        body.agy-mac.agy-live-bg .Root:has(.BKBhMtk7_HSsKiFLJtC_, .Root__lyrics-cinema .EW7K4621fZWOFX6wdnFp) #main-view,
-        body.agy-mac.agy-live-bg .Root:not([data-right-sidebar-open-postEnter]):not([data-right-sidebar-open-duringEnter]):has(.BKBhMtk7_HSsKiFLJtC_, .Root__lyrics-cinema .EW7K4621fZWOFX6wdnFp) .dMf_PkfPVTEuSmc11MZp {
+        body.agy-mac.agy-live-bg.agy-cinema-active #main-view,
+        html:not([data-right-sidebar-open-postEnter]):not([data-right-sidebar-open-duringEnter]) body.agy-mac.agy-live-bg.agy-cinema-active .dMf_PkfPVTEuSmc11MZp {
             opacity: 0 !important;
             background: transparent !important;
             pointer-events: none !important;
@@ -2330,16 +2348,16 @@
     }
 
     function syncCinemaState() {
-        const hasCinemaView = !!document.querySelector(".Root__cinema-view");
+        const hasCinemaView = !!document.querySelector(IS_MACOS ? ".Root__cinema-view, .BKBhMtk7_HSsKiFLJtC_" : ".Root__cinema-view");
         const lyricsCinema = document.querySelector(".Root__lyrics-cinema");
-        const hasLyricsCinema = !!(lyricsCinema && lyricsCinema.querySelector(".Tnv3V9xlHwTLGJ2K1Bfg, .wYWhVPZoG93lR7ogMIug") && window.getComputedStyle(lyricsCinema).display !== "none");
+        const hasLyricsCinema = !!(lyricsCinema && lyricsCinema.querySelector(IS_MACOS ? ".Tnv3V9xlHwTLGJ2K1Bfg, .wYWhVPZoG93lR7ogMIug, .EW7K4621fZWOFX6wdnFp, .bm5I7yGVN8NXt6vH9eiC" : ".Tnv3V9xlHwTLGJ2K1Bfg, .wYWhVPZoG93lR7ogMIug") && window.getComputedStyle(lyricsCinema).display !== "none");
         document.body.classList.toggle("agy-cinema-active", hasCinemaView || hasLyricsCinema);
         document.body.classList.toggle("agy-cinema-lyrics", hasLyricsCinema);
     }
 
     // Shallow observers (subtree: false) avoid ANY invalidation work when hovering card Play buttons
     setTimeout(() => {
-        const topContainer = document.querySelector(".Root__top-container");
+        const topContainer = document.querySelector(IS_MACOS ? ".Root__top-container, .PbMBx95owTmQYYdfnp3j" : ".Root__top-container");
         if (topContainer) {
             new MutationObserver(syncCinemaState).observe(topContainer, { childList: true, subtree: false });
         }
