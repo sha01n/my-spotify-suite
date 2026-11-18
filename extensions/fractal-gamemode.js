@@ -1,0 +1,1997 @@
+// NAME: Spotify Aurora, Liquid & Lightspeed Warp Visualizer + CS2 Game Mode
+// AUTHOR: Antigravity AI
+// DESCRIPTION: Ultra-smooth WebGL visualizers (Aurora Waves, Liquid Mesh, Lightspeed Star Warp) with seamless glass Live BG and Fullscreen Player Dock.
+
+(function SpotifyFractalGameMode() {
+    if (!window.Spicetify || !Spicetify.Player || !Spicetify.Platform) {
+        setTimeout(SpotifyFractalGameMode, 300);
+        return;
+    }
+
+    // =========================================================================
+    // USER CUSTOMIZABLE SETTINGS (PERSISTED IN LOCALSTORAGE)
+    // =========================================================================
+    const DEFAULT_CONFIG = {
+        preset: "zen",          // "zen", "flow", "club", "custom"
+        smoothness: 0.94,       // 0.25 .. 0.98
+        flowSpeed: 0.55,        // 0.10 .. 2.20
+        beatReactivity: 0.55,   // 0.00 .. 1.80
+        zoomPulse: 0.12,        // 0.00 .. 1.00
+        glowIntensity: 1.00,    // 0.40 .. 1.70
+        fgTransparency: 0.62,   // 0.15 .. 0.92 (Higher = more transparent glass panels)
+        bgFpsCap: 30,           // Clean divisor of 60Hz/120Hz/240Hz -> zero frame-pacing judder!
+        paletteMode: "auto",    // "auto", "cyber", "aurora", "sunset", "ocean"
+        showTrackCard: true,
+        autoHideHud: true,
+        liveBgEnabled: localStorage.getItem("agy_live_bg") !== "false"
+    };
+
+    let savedCfg = {};
+    try {
+        savedCfg = JSON.parse(localStorage.getItem("agy_vis_config_v6") || localStorage.getItem("agy_vis_config_v5") || "{}");
+    } catch (_) {}
+    const CFG = Object.assign({}, DEFAULT_CONFIG, savedCfg);
+    if (!CFG.bgFpsCap || CFG.bgFpsCap > 60) CFG.bgFpsCap = 30;
+    if (CFG.fgTransparency > 0.92) CFG.fgTransparency = 0.62;
+
+    function saveConfig() {
+        localStorage.setItem("agy_vis_config_v6", JSON.stringify(CFG));
+        localStorage.setItem("agy_live_bg", String(CFG.liveBgEnabled));
+    }
+
+    const PRESETS = {
+        zen: {
+            smoothness: 0.95,
+            flowSpeed: 0.45,
+            beatReactivity: 0.45,
+            zoomPulse: 0.08,
+            glowIntensity: 0.95
+        },
+        flow: {
+            smoothness: 0.88,
+            flowSpeed: 0.78,
+            beatReactivity: 0.80,
+            zoomPulse: 0.20,
+            glowIntensity: 1.08
+        },
+        club: {
+            smoothness: 0.72,
+            flowSpeed: 1.25,
+            beatReactivity: 1.30,
+            zoomPulse: 0.50,
+            glowIntensity: 1.22
+        }
+    };
+
+    const FIXED_PALETTES = {
+        cyber:  [[0.05, 0.85, 0.95], [0.88, 0.15, 0.92], [0.25, 0.40, 0.98]],
+        aurora: [[0.08, 0.92, 0.65], [0.12, 0.58, 0.96], [0.58, 0.22, 0.95]],
+        sunset: [[0.98, 0.30, 0.45], [0.96, 0.65, 0.18], [0.58, 0.15, 0.85]],
+        ocean:  [[0.05, 0.48, 0.95], [0.06, 0.88, 0.86], [0.20, 0.24, 0.72]]
+    };
+
+    // =========================================================================
+    // RUNTIME STATE
+    // =========================================================================
+    const STATE = {
+        fullscreenOpen: false,
+        liveBgOpen: CFG.liveBgEnabled,
+        settingsOpen: false,
+        isDraggingSeek: false,
+        shaderMode: parseInt(localStorage.getItem("agy_vis_mode") || "2", 10),
+        gameMode: localStorage.getItem("agy_cs2_gamemode") === "true",
+        cs2Detected: false,
+        windowFocused: document.hasFocus ? document.hasFocus() : true,
+        audioData: null,
+        beats: [],
+        segments: [],
+        tempo: 120,
+        rawBass: 0.0,
+        rawMid: 0.0,
+        rawHigh: 0.0,
+        rawBeat: 0.0,
+        bass: 0.0,
+        mid: 0.0,
+        high: 0.0,
+        beatPulse: 0.0,
+        phaseTime: 0.0,
+        warpPhase: 0.0,
+        rotPhase: 0.0,
+        lastDrawTime: 0,
+        lastStepTime: 0,
+        smoothedDt: 1.0 / 30.0,
+        targetColors: [
+            [0.08, 0.92, 0.65],
+            [0.12, 0.58, 0.96],
+            [0.58, 0.22, 0.95]
+        ],
+        currentColors: [
+            [0.08, 0.92, 0.65],
+            [0.12, 0.58, 0.96],
+            [0.58, 0.22, 0.95]
+        ],
+        rafId: null,
+        hudIdleTimer: null
+    };
+
+    function isAnyVisualActive() {
+        return (STATE.fullscreenOpen || STATE.liveBgOpen) && !STATE.gameMode;
+    }
+
+    // =========================================================================
+    // CSS STYLES (SEAMLESS UNIFIED GLASS + NO CROOKED HEADER/ACTIONBAR BOXES)
+    // =========================================================================
+    document.getElementById("agy-fractal-gamemode-styles")?.remove();
+
+    const styleEl = document.createElement("style");
+    styleEl.id = "agy-fractal-gamemode-styles";
+    styleEl.textContent = `
+        :root {
+            --agy-panel-alpha: 0.38;
+            --agy-card-alpha: 0.44;
+        }
+
+        /* =====================================================================
+           TOPBAR BUTTON GROUP
+           ===================================================================== */
+        #agy-topbar-wrap {
+            display: inline-flex !important;
+            align-items: center !important;
+            gap: 5px !important;
+            margin: 0 8px !important;
+            z-index: 9998 !important;
+            -webkit-app-region: no-drag !important;
+            app-region: no-drag !important;
+            pointer-events: auto !important;
+            flex-shrink: 0 !important;
+        }
+        body.agy-fullscreen-open #agy-topbar-wrap {
+            display: none !important;
+        }
+        .agy-btn {
+            display: inline-flex !important;
+            align-items: center !important;
+            justify-content: center !important;
+            gap: 4px !important;
+            height: 30px !important;
+            padding: 0 11px !important;
+            border-radius: 999px !important;
+            border: 1px solid rgba(255, 255, 255, 0.18) !important;
+            background-color: rgba(18, 18, 28, 0.88) !important;
+            color: #ffffff !important;
+            font-size: 11.5px !important;
+            font-weight: 700 !important;
+            cursor: pointer !important;
+            -webkit-app-region: no-drag !important;
+            app-region: no-drag !important;
+            pointer-events: auto !important;
+            transition: background-color 0.15s ease, border-color 0.15s ease !important;
+            white-space: nowrap !important;
+            line-height: 1 !important;
+        }
+        .agy-btn:hover {
+            background-color: rgba(48, 48, 72, 0.95) !important;
+            border-color: rgba(255, 255, 255, 0.5) !important;
+        }
+        .agy-btn.active-livebg {
+            background: linear-gradient(135deg, #00c6ff, #0072ff) !important;
+            border-color: #80e5ff !important;
+        }
+        .agy-btn.active-vis {
+            background: linear-gradient(135deg, #7928ca, #ff0080) !important;
+            border-color: #ff66b2 !important;
+        }
+        .agy-btn.active-gamemode {
+            background: linear-gradient(135deg, #0ba360, #3cba92) !important;
+            border-color: #5ffbf1 !important;
+        }
+
+        /* =====================================================================
+           LIVE BACKGROUND MODE (SEAMLESS UNIFIED PANELS + CRISP TEXT CONTRAST)
+           ===================================================================== */
+        body.agy-live-bg,
+        body.agy-live-bg #main,
+        body.agy-live-bg .Root,
+        body.agy-live-bg .Root__top-container,
+        body.agy-live-bg [data-testid="root"] {
+            background-color: transparent !important;
+            background-image: none !important;
+        }
+        body.agy-live-bg #main {
+            position: relative !important;
+            z-index: 1 !important;
+        }
+
+        /* Unified translucent base variables on dark theme containers only */
+        body.agy-live-bg,
+        body.agy-live-bg .encore-dark-theme,
+        body.agy-live-bg .encore-dark-theme.encore-base-set {
+            --background-base: rgba(8, 9, 15, var(--agy-panel-alpha, 0.38)) !important;
+            --background-highlight: rgba(255, 255, 255, 0.09) !important;
+            --background-press: rgba(255, 255, 255, 0.05) !important;
+            --background-elevated-base: rgba(16, 17, 28, var(--agy-card-alpha, 0.44)) !important;
+            --background-elevated-highlight: rgba(40, 42, 64, 0.52) !important;
+            --background-elevated-press: rgba(20, 22, 34, 0.36) !important;
+            --background-tinted-base: rgba(255, 255, 255, 0.09) !important;
+            --background-tinted-highlight: rgba(255, 255, 255, 0.16) !important;
+            --text-subdued: rgba(240, 243, 255, 0.78) !important;
+            --spice-main: transparent !important;
+            --spice-sidebar: transparent !important;
+            --spice-player: transparent !important;
+            --spice-card: rgba(16, 17, 28, var(--agy-card-alpha, 0.44)) !important;
+            --spice-main-elevated: rgba(16, 17, 28, var(--agy-card-alpha, 0.44)) !important;
+        }
+
+        /* PROTECT Spotify Green Play Buttons & White Active Filter Chips! */
+        body.agy-live-bg .encore-bright-accent-set,
+        body.agy-live-bg .encore-dark-theme .encore-bright-accent-set {
+            --background-base: #1ed760 !important;
+            --background-highlight: #3be477 !important;
+            --background-press: #1abc54 !important;
+            --background-elevated-base: #3be477 !important;
+            color: #000000 !important;
+        }
+        body.agy-live-bg .encore-inverted-light-set,
+        body.agy-live-bg .encore-dark-theme .encore-inverted-light-set,
+        body.agy-live-bg .encore-light-theme {
+            --background-base: #ffffff !important;
+            --background-highlight: #f0f0f0 !important;
+            --background-press: #c7c7c7 !important;
+            --background-elevated-base: #ffffff !important;
+            color: #000000 !important;
+        }
+        body.agy-live-bg .encore-over-media-set,
+        body.agy-live-bg .encore-dark-theme .encore-over-media-set {
+            --background-base: rgba(0, 0, 0, 0.68) !important;
+            --background-highlight: rgba(0, 0, 0, 0.80) !important;
+        }
+
+        /* UNIFIED GLASS FOR MAIN PANELS (one smooth layer per panel, no stacked/crooked overlaps!) */
+        body.agy-live-bg .Root__main-view,
+        body.agy-live-bg .Root__nav-bar,
+        body.agy-live-bg .Root__right-sidebar,
+        body.agy-live-bg [data-agy-glass="panel"] {
+            background-color: rgba(8, 9, 15, var(--agy-panel-alpha, 0.38)) !important;
+            background-image: none !important;
+        }
+
+        /* Make inner scroll wrappers completely transparent so opacity NEVER doubles up */
+        body.agy-live-bg .Root__main-view > *,
+        body.agy-live-bg .Root__nav-bar > *,
+        body.agy-live-bg [data-agy-glass="transparent"],
+        body.agy-live-bg .main-view-container,
+        body.agy-live-bg .main-view-container__scroll-node,
+        body.agy-live-bg .main-view-container__scroll-node-child,
+        body.agy-live-bg [data-overlayscrollbars-viewport],
+        body.agy-live-bg main,
+        body.agy-live-bg .main-home-home,
+        body.agy-live-bg .playlist-playlist-page,
+        body.agy-live-bg .playlist-playlist-playlist,
+        body.agy-live-bg .playlist-playlist-playlistContent,
+        body.agy-live-bg .Root__now-playing-bar,
+        body.agy-live-bg footer {
+            background-color: transparent !important;
+        }
+
+        /* COMPLETELY ELIMINATE THE CROOKED HORIZONTAL RECTANGLES & SEAMS IN PLAYLISTS/HOME/TOPBAR! */
+        body.agy-live-bg .main-entityHeader-backgroundColor,
+        body.agy-live-bg .main-entityHeader-overlay,
+        body.agy-live-bg .main-actionBarBackground-background,
+        body.agy-live-bg .playlist-playlist-actionBarBackground-background,
+        body.agy-live-bg .main-home-homeHeader,
+        body.agy-live-bg .main-topBar-background,
+        body.agy-live-bg .main-topBar-overlay,
+        body.agy-live-bg .main-topBar-mixingBackground,
+        body.agy-live-bg .playlist-playlist-mixingBackground {
+            opacity: 0 !important;
+            background: transparent !important;
+            background-color: transparent !important;
+            background-image: none !important;
+            pointer-events: none !important;
+        }
+
+        /* Remove the crooked top edge gradient fade / mask seam & sticky header box shadow */
+        body.agy-live-bg [data-overlayscrollbars-viewport] {
+            -webkit-mask-image: none !important;
+            mask-image: none !important;
+        }
+        body.agy-live-bg .main-trackList-trackListHeader,
+        body.agy-live-bg [class*="table-header-cell"] {
+            background: transparent !important;
+            background-color: transparent !important;
+            box-shadow: none !important;
+        }
+        body.agy-live-bg .main-trackList-trackListHeaderRow {
+            border-bottom: 1px solid rgba(255, 255, 255, 0.14) !important;
+        }
+
+        /* Crisp legible typography over bright animated backgrounds */
+        body.agy-live-bg .main-trackList-trackListRow,
+        body.agy-live-bg .main-entityHeader-headerText,
+        body.agy-live-bg .main-view-container h1,
+        body.agy-live-bg .main-view-container h2 {
+            text-shadow: 0 1px 6px rgba(0, 0, 0, 0.65) !important;
+        }
+        body.agy-live-bg .main-trackList-trackListRow:hover {
+            background-color: rgba(255, 255, 255, 0.08) !important;
+            border-radius: 6px !important;
+        }
+
+        /* Translucent frosted cards around album covers (GPU-cheap, zero blur lag) */
+        body.agy-live-bg .main-card-card,
+        body.agy-live-bg [data-encore-id="card"],
+        body.agy-live-bg .view-homeShortcutsGrid-shortcut {
+            background-color: rgba(14, 15, 26, var(--agy-card-alpha, 0.44)) !important;
+            border: 1px solid rgba(255, 255, 255, 0.09) !important;
+        }
+        body.agy-live-bg .main-card-card:hover,
+        body.agy-live-bg [data-encore-id="card"]:hover,
+        body.agy-live-bg .view-homeShortcutsGrid-shortcut:hover {
+            background-color: rgba(34, 36, 56, 0.62) !important;
+            border-color: rgba(255, 255, 255, 0.25) !important;
+        }
+
+        /* FLOATING DROPDOWNS, SEARCH POPUP, CONTEXT MENUS & MODALS (DEEP DARK FOR CRISP READABILITY!) */
+        /* Pass solid dark theme variables into search wrapper WITHOUT giving the 398px outer wrapper a mismatched box */
+        body.agy-live-bg #search-dropdown,
+        body.agy-live-bg [id*="search-dropdown"],
+        body.agy-live-bg [data-testid="search-dropdown"],
+        body.agy-live-bg [data-testid="recent-searches"],
+        body.agy-live-bg .qGPO5O89umT0jc_uov5X {
+            --background-base: rgba(12, 13, 21, 0.96) !important;
+            --background-elevated-base: rgba(14, 15, 24, 0.97) !important;
+            --background-highlight: rgba(255, 255, 255, 0.12) !important;
+            --background-elevated-highlight: rgba(14, 15, 24, 0.97) !important;
+            --text-subdued: rgba(235, 240, 255, 0.82) !important;
+            --spice-card: rgba(14, 15, 24, 0.97) !important;
+            --spice-main-elevated: rgba(14, 15, 24, 0.97) !important;
+            background: transparent !important;
+            background-color: transparent !important;
+            border: none !important;
+            box-shadow: none !important;
+        }
+        /* Style the ACTUAL inner card container (#search-dropdown > div / .ATzSlFakPhgCcp6m2wgQ) + menus/modals */
+        body.agy-live-bg #search-dropdown > div,
+        body.agy-live-bg [data-testid="search-dropdown"] > div,
+        body.agy-live-bg [data-testid="recent-searches"] > div,
+        body.agy-live-bg .ATzSlFakPhgCcp6m2wgQ,
+        body.agy-live-bg #context-menu,
+        body.agy-live-bg [data-testid="context-menu"],
+        body.agy-live-bg [role="menu"],
+        body.agy-live-bg [role="dialog"],
+        body.agy-live-bg .tippy-box,
+        body.agy-live-bg [data-floating-ui-portal] > div,
+        body.agy-live-bg .ReactModalPortal > div {
+            --background-base: rgba(12, 13, 21, 0.96) !important;
+            --background-elevated-base: rgba(14, 15, 24, 0.97) !important;
+            --background-highlight: rgba(255, 255, 255, 0.12) !important;
+            --background-elevated-highlight: rgba(255, 255, 255, 0.14) !important;
+            --text-subdued: rgba(235, 240, 255, 0.82) !important;
+            --spice-card: rgba(14, 15, 24, 0.97) !important;
+            --spice-main-elevated: rgba(14, 15, 24, 0.97) !important;
+            background: rgba(12, 13, 21, 0.96) !important;
+            background-color: rgba(12, 13, 21, 0.96) !important;
+            backdrop-filter: blur(20px) saturate(140%) !important;
+            border: 1px solid rgba(255, 255, 255, 0.14) !important;
+            box-shadow: 0 22px 54px rgba(0, 0, 0, 0.92) !important;
+        }
+        body.agy-live-bg #search-dropdown [role="row"]:hover,
+        body.agy-live-bg #search-dropdown [aria-selected="true"],
+        body.agy-live-bg [data-testid="search-dropdown"] [role="row"]:hover,
+        body.agy-live-bg [role="listbox"] [role="option"]:hover {
+            background-color: rgba(255, 255, 255, 0.11) !important;
+            border-radius: 6px !important;
+        }
+
+        /* LYRICS VIEW & CINEMA NOW-PLAYING / LYRICS (TRANSPARENT GLASS + ZERO BLUE BOX OR RIGHT SEAM!) */
+        body.agy-live-bg [style*="--lyrics-color-background"],
+        body.agy-live-bg [style*="--cinema-mode-bg-color-from"],
+        body.agy-live-bg .wYWhVPZoG93lR7ogMIug,
+        body.agy-live-bg .NknVk8hYvXI6ovbE8Zj0,
+        body.agy-live-bg .lyrics-lyrics-container,
+        body.agy-live-bg .main-lyricsCinema-container,
+        body.agy-live-bg [data-testid="fullscreen-lyric"] {
+            --lyrics-color-background: transparent !important;
+            --lyrics-color-active: #ffffff !important;
+            --lyrics-color-inactive: rgba(255, 255, 255, 0.52) !important;
+            --lyrics-color-passed: rgba(255, 255, 255, 0.42) !important;
+            --lyrics-color-messaging: rgba(255, 255, 255, 0.82) !important;
+            --cinema-mode-bg-color-from: transparent !important;
+            --cinema-mode-bg-color-to: transparent !important;
+            background-color: transparent !important;
+            background-image: none !important;
+        }
+        body.agy-live-bg .Ii0P5lvVrAzHgsutQTVz,
+        body.agy-live-bg .f5IimFOcWI6VZcJ1ilua {
+            opacity: 0 !important;
+            background: transparent !important;
+            background-color: transparent !important;
+            background-image: none !important;
+            pointer-events: none !important;
+        }
+        body.agy-live-bg .u4PjicuGRiEreoWYhnTT {
+            background-color: transparent !important;
+        }
+        body.agy-live-bg .Root__cinema-view,
+        body.agy-live-bg .Root__lyrics-cinema,
+        body.agy-live-bg .wtCMUhX_QmNKSCghbq4h {
+            outline: none !important;
+            background: transparent !important;
+            background-color: transparent !important;
+        }
+        /* Single unified glass scrim for Cinema NowPlaying & Cinema Lyrics (covers full screen without seams) */
+        body.agy-live-bg .wtCMUhX_QmNKSCghbq4h,
+        body.agy-live-bg .Root__lyrics-cinema:has(.wYWhVPZoG93lR7ogMIug) {
+            background-color: rgba(8, 9, 15, var(--agy-panel-alpha, 0.38)) !important;
+            border-radius: 8px !important;
+        }
+        /* Prevent .Root__right-sidebar / .Root__main-view underneath Cinema from creating a 312px dark vertical band on the right */
+        body.agy-live-bg .Root__top-container:has(.Root__cinema-view, .Root__lyrics-cinema .Tnv3V9xlHwTLGJ2K1Bfg) .Root__main-view,
+        body.agy-live-bg .Root__top-container:not([data-right-sidebar-open-postEnter]):not([data-right-sidebar-open-duringEnter]):has(.Root__cinema-view, .Root__lyrics-cinema .Tnv3V9xlHwTLGJ2K1Bfg) .Root__right-sidebar {
+            opacity: 0 !important;
+            background: transparent !important;
+            pointer-events: none !important;
+        }
+        body.agy-live-bg .NknVk8hYvXI6ovbE8Zj0.YWvtYcp4OVsd4WMPoZOq,
+        body.agy-live-bg .J58r1nzcj4ASPsC_2MON,
+        body.agy-live-bg .pDYh0zFb7QjZraY2dACF {
+            background-color: rgba(14, 15, 26, var(--agy-card-alpha, 0.44)) !important;
+            border: 1px solid rgba(255, 255, 255, 0.09) !important;
+        }
+        body.agy-live-bg .u42Yq3ZaAiFZXbkvIpwy .z5jGVvMKwt3RUCcmlwby:after {
+            display: none !important;
+            background: none !important;
+        }
+        body.agy-live-bg .J4_kkGYm5hjbZlztykxr,
+        body.agy-live-bg .wYWhVPZoG93lR7ogMIug {
+            text-shadow: 0 2px 10px rgba(0, 0, 0, 0.72) !important;
+        }
+
+        /* CS2 Game Mode Optimization Rules */
+        body.agy-cs2-gamemode * {
+            animation-duration: 0.001ms !important;
+            animation-iteration-count: 1 !important;
+            transition-duration: 0.001ms !important;
+            scroll-behavior: auto !important;
+        }
+        body.agy-cs2-gamemode aside[aria-label*="Now Playing"],
+        body.agy-cs2-gamemode .main-nowPlayingView-section,
+        body.agy-cs2-gamemode video,
+        body.agy-cs2-gamemode canvas:not(#agy-webgl-canvas) {
+            display: none !important;
+        }
+        body.agy-cs2-gamemode::after {
+            content: "⚡ CS2 GAME MODE АКТИВЕН (GPU/Анимации отключены для макс. FPS)";
+            position: fixed;
+            bottom: 92px;
+            right: 20px;
+            background: rgba(11, 163, 96, 0.92);
+            color: #fff;
+            padding: 4px 12px;
+            border-radius: 6px;
+            font-size: 11px;
+            font-weight: 700;
+            z-index: 9999;
+            pointer-events: none;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.4);
+        }
+
+        /* =====================================================================
+           VISUALIZER CONTAINER (HARDWARE COMPOSITOR ISOLATION)
+           ===================================================================== */
+        #agy-visualizer-overlay {
+            position: fixed;
+            inset: 0;
+            background: #04050a;
+            display: none;
+            flex-direction: column;
+            justify-content: flex-end;
+            align-items: center;
+            padding: 24px 32px;
+            user-select: none;
+            -webkit-app-region: no-drag !important;
+            app-region: no-drag !important;
+            contain: strict;
+            transform: translateZ(0);
+        }
+        #agy-visualizer-overlay.bg-mode {
+            display: flex !important;
+            z-index: 0 !important;
+            pointer-events: none !important;
+        }
+        #agy-visualizer-overlay.bg-mode .agy-fullscreen-dock-wrap {
+            display: none !important;
+        }
+        #agy-visualizer-overlay.fullscreen-mode {
+            display: flex !important;
+            z-index: 9990 !important;
+            pointer-events: auto !important;
+        }
+        #agy-visualizer-overlay * {
+            -webkit-app-region: no-drag !important;
+            app-region: no-drag !important;
+        }
+        #agy-webgl-canvas {
+            position: absolute;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 0;
+            pointer-events: none;
+            transform: translateZ(0);
+            will-change: transform;
+        }
+
+        /* Unified Bottom Stack in Fullscreen Mode */
+        .agy-fullscreen-dock-wrap {
+            position: relative;
+            z-index: 5;
+            width: 100%;
+            max-width: 1060px;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 12px;
+            pointer-events: auto;
+            transition: opacity 0.4s ease;
+        }
+        #agy-visualizer-overlay.fullscreen-mode.hud-idle .agy-vis-mode-bar {
+            opacity: 0.12;
+        }
+        #agy-visualizer-overlay.fullscreen-mode.hud-idle .agy-vis-mode-bar:hover {
+            opacity: 1;
+        }
+        .agy-vis-mode-bar {
+            display: flex;
+            flex-wrap: wrap;
+            justify-content: center;
+            align-items: center;
+            gap: 8px;
+            background: rgba(10, 10, 18, 0.85);
+            border: 1px solid rgba(255, 255, 255, 0.14);
+            border-radius: 999px;
+            padding: 6px 14px;
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+        }
+        .agy-vis-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            background: rgba(255, 255, 255, 0.07);
+            color: #fff;
+            border: 1px solid rgba(255, 255, 255, 0.16);
+            padding: 7px 14px;
+            border-radius: 999px;
+            font-size: 12px;
+            font-weight: 700;
+            cursor: pointer !important;
+            pointer-events: auto !important;
+            transition: all 0.18s ease;
+        }
+        .agy-vis-pill:hover {
+            background: rgba(255, 255, 255, 0.18);
+            border-color: rgba(255, 255, 255, 0.5);
+        }
+        .agy-vis-pill.selected {
+            background: linear-gradient(135deg, #00c6ff, #0072ff);
+            border-color: #66e0ff;
+            box-shadow: 0 0 12px rgba(0, 198, 255, 0.45);
+        }
+
+        /* =====================================================================
+           CUSTOMIZER DRAWER (CENTERED MODAL)
+           ===================================================================== */
+        #agy-settings-panel {
+            position: fixed;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            width: 395px;
+            max-height: 86vh;
+            overflow-y: auto;
+            background: rgba(12, 12, 20, 0.96);
+            border: 1px solid rgba(255, 255, 255, 0.22);
+            border-radius: 18px;
+            padding: 18px 20px;
+            z-index: 9999;
+            color: #fff;
+            box-shadow: 0 20px 60px rgba(0, 0, 0, 0.85);
+            display: none;
+            flex-direction: column;
+            gap: 11px;
+            pointer-events: auto !important;
+            -webkit-app-region: no-drag !important;
+            app-region: no-drag !important;
+        }
+        #agy-settings-panel.open {
+            display: flex !important;
+        }
+        .agy-st-title {
+            font-size: 14px;
+            font-weight: 800;
+            letter-spacing: 0.3px;
+            color: #fff;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            border-bottom: 1px solid rgba(255,255,255,0.1);
+            padding-bottom: 8px;
+        }
+        .agy-st-grid3 {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 6px;
+        }
+        .agy-preset-btn, .agy-shader-btn {
+            background: rgba(255,255,255,0.07);
+            border: 1px solid rgba(255,255,255,0.14);
+            color: #ddd;
+            border-radius: 8px;
+            padding: 7px 4px;
+            font-size: 11px;
+            font-weight: 700;
+            cursor: pointer !important;
+            text-align: center;
+            transition: all 0.15s ease;
+        }
+        .agy-preset-btn:hover, .agy-shader-btn:hover {
+            background: rgba(255,255,255,0.15);
+            color: #fff;
+        }
+        .agy-preset-btn.active {
+            background: linear-gradient(135deg, #7928ca, #ff0080);
+            border-color: #ff66b2;
+            color: #fff;
+        }
+        .agy-shader-btn.active {
+            background: linear-gradient(135deg, #00c6ff, #0072ff);
+            border-color: #66e0ff;
+            color: #fff;
+        }
+        .agy-slider-row {
+            display: flex;
+            flex-direction: column;
+            gap: 3px;
+        }
+        .agy-slider-label {
+            display: flex;
+            justify-content: space-between;
+            font-size: 11.5px;
+            color: rgba(255,255,255,0.85);
+            font-weight: 600;
+        }
+        .agy-slider-val {
+            color: #5ffbf1;
+            font-family: monospace;
+            font-weight: 700;
+        }
+        .agy-slider {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 100%;
+            height: 5px;
+            border-radius: 999px;
+            background: rgba(255,255,255,0.18);
+            outline: none;
+            cursor: pointer !important;
+        }
+        .agy-slider::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 14px;
+            height: 14px;
+            border-radius: 50%;
+            background: #5ffbf1;
+            cursor: pointer !important;
+        }
+        .agy-select {
+            background: rgba(255,255,255,0.1);
+            color: #fff;
+            border: 1px solid rgba(255,255,255,0.2);
+            border-radius: 8px;
+            padding: 6px 10px;
+            font-size: 12px;
+            font-weight: 600;
+            outline: none;
+            cursor: pointer !important;
+        }
+        .agy-select option {
+            background: #14141d;
+            color: #fff;
+        }
+
+        /* =====================================================================
+           BOTTOM FULL PLAYER DOCK (IN FULLSCREEN VISUALIZER)
+           ===================================================================== */
+        .agy-player-dock {
+            width: 100%;
+            display: grid;
+            grid-template-columns: 280px 1fr 200px;
+            align-items: center;
+            gap: 20px;
+            background: rgba(10, 10, 18, 0.86);
+            border: 1px solid rgba(255, 255, 255, 0.15);
+            border-radius: 20px;
+            padding: 14px 22px;
+            box-shadow: 0 12px 36px rgba(0, 0, 0, 0.65);
+        }
+        .agy-dock-left {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            min-width: 0;
+        }
+        .agy-track-cover {
+            width: 54px;
+            height: 54px;
+            border-radius: 10px;
+            object-fit: cover;
+            box-shadow: 0 4px 14px rgba(0,0,0,0.6);
+            flex-shrink: 0;
+            will-change: transform;
+        }
+        .agy-track-meta {
+            display: flex;
+            flex-direction: column;
+            gap: 2px;
+            min-width: 0;
+        }
+        .agy-track-title {
+            font-size: 14px;
+            font-weight: 800;
+            color: #fff;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .agy-track-artist {
+            font-size: 12px;
+            color: rgba(255, 255, 255, 0.72);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .agy-beat-badge {
+            font-size: 10px;
+            color: #5ffbf1;
+            font-family: monospace;
+            margin-top: 2px;
+        }
+        .agy-dock-center {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 8px;
+        }
+        .agy-transport-btns {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+        .agy-icon-btn {
+            background: rgba(255, 255, 255, 0.08);
+            border: 1px solid rgba(255, 255, 255, 0.16);
+            color: #fff;
+            height: 34px;
+            min-width: 34px;
+            padding: 0 10px;
+            border-radius: 999px;
+            font-size: 13px;
+            font-weight: 700;
+            cursor: pointer !important;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            transition: all 0.15s ease;
+        }
+        .agy-icon-btn:hover {
+            background: rgba(255, 255, 255, 0.22);
+        }
+        .agy-icon-btn.play-btn {
+            background: #fff;
+            color: #000;
+            height: 40px;
+            min-width: 40px;
+            font-size: 16px;
+        }
+        .agy-icon-btn.play-btn:hover {
+            background: #5ffbf1;
+        }
+        .agy-seek-row {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            width: 100%;
+            max-width: 520px;
+        }
+        .agy-time-lbl {
+            font-size: 11px;
+            font-family: monospace;
+            color: rgba(255,255,255,0.75);
+            min-width: 36px;
+            text-align: center;
+        }
+        .agy-seek-slider {
+            -webkit-appearance: none;
+            appearance: none;
+            flex: 1;
+            height: 6px;
+            border-radius: 999px;
+            background: rgba(255,255,255,0.22);
+            outline: none;
+            cursor: pointer !important;
+        }
+        .agy-seek-slider::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 14px;
+            height: 14px;
+            border-radius: 50%;
+            background: #ffffff;
+            cursor: pointer !important;
+        }
+        .agy-dock-right {
+            display: flex;
+            align-items: center;
+            justify-content: flex-end;
+            gap: 8px;
+        }
+        .agy-vol-slider {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 95px;
+            height: 5px;
+            border-radius: 999px;
+            background: rgba(255,255,255,0.22);
+            outline: none;
+            cursor: pointer !important;
+        }
+        .agy-vol-slider::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 13px;
+            height: 13px;
+            border-radius: 50%;
+            background: #5ffbf1;
+            cursor: pointer !important;
+        }
+    `;
+    document.head.appendChild(styleEl);
+
+    // =========================================================================
+    // LIGHTWEIGHT GLASS PASS (STRUCTURAL PANELS ONLY — ZERO CROOKED LAYERS)
+    // =========================================================================
+    function applyDeepGlassPass() {
+        if (!STATE.liveBgOpen || STATE.gameMode) return;
+        const mainEl = document.getElementById("main");
+        if (!mainEl) return;
+
+        // Clear background-color only on structural scroll viewports & page shells, never cards/buttons/images
+        const candidates = mainEl.querySelectorAll(".Root__top-container > div, .Root__main-view > div, .Root__nav-bar > div, aside");
+        for (let i = 0; i < candidates.length; i++) {
+            const el = candidates[i];
+            if (el.hasAttribute("data-agy-glass")) continue;
+            const cs = window.getComputedStyle(el);
+            if (cs.backgroundImage && cs.backgroundImage.includes("url(")) continue;
+
+            const bg = cs.backgroundColor;
+            if (bg === "rgb(18, 18, 18)" || bg === "rgb(0, 0, 0)" || bg === "rgb(16, 16, 16)") {
+                const isRootPanel = el.classList.contains("Root__main-view") || el.classList.contains("Root__nav-bar") || el.classList.contains("Root__right-sidebar");
+                el.setAttribute("data-agy-glass", isRootPanel ? "panel" : "transparent");
+            }
+        }
+    }
+
+    // =========================================================================
+    // HELPERS: FORMAT TIME & PLAYER CONTROLS
+    // =========================================================================
+    function formatTimeMs(ms) {
+        if (!ms || isNaN(ms) || ms < 0) return "0:00";
+        const totalSec = Math.floor(ms / 1000);
+        const mins = Math.floor(totalSec / 60);
+        const secs = totalSec % 60;
+        return `${mins}:${secs < 10 ? "0" : ""}${secs}`;
+    }
+
+    function updatePlayerTransportUI() {
+        if (!STATE.fullscreenOpen) return;
+        const isPlaying = Spicetify.Player.isPlaying && Spicetify.Player.isPlaying();
+        const playBtn = document.getElementById("agy-btn-playpause");
+        if (playBtn) {
+            playBtn.textContent = isPlaying ? "⏸" : "▶";
+        }
+
+        const progMs = Spicetify.Player.getProgress ? Spicetify.Player.getProgress() : 0;
+        const durMs = Spicetify.Player.getDuration ? Spicetify.Player.getDuration() : 0;
+
+        const curEl = document.getElementById("agy-time-cur");
+        const totEl = document.getElementById("agy-time-tot");
+        const seekEl = document.getElementById("agy-seek-bar");
+
+        if (curEl && !STATE.isDraggingSeek) curEl.textContent = formatTimeMs(progMs);
+        if (totEl) totEl.textContent = formatTimeMs(durMs);
+
+        if (seekEl && !STATE.isDraggingSeek && durMs > 0) {
+            const pct = Math.min(1000, Math.max(0, Math.round((progMs / durMs) * 1000)));
+            seekEl.value = String(pct);
+        }
+
+        const volEl = document.getElementById("agy-vol-bar");
+        if (volEl && Spicetify.Player.getVolume && document.activeElement !== volEl) {
+            const v = Spicetify.Player.getVolume();
+            if (typeof v === "number" && !isNaN(v)) {
+                volEl.value = String(Math.round(v * 100));
+            }
+        }
+    }
+
+    // =========================================================================
+    // AUDIO ANALYSIS & ULTRA-SMOOTH ENVELOPE FOLLOWER
+    // =========================================================================
+    async function fetchTrackAudioAnalysis() {
+        try {
+            if (Spicetify.getAudioData) {
+                const data = await Spicetify.getAudioData();
+                if (data) {
+                    STATE.audioData = data;
+                    STATE.beats = data.beats || [];
+                    STATE.segments = data.segments || [];
+                    STATE.tempo = (data.track && data.track.tempo) ? Math.round(data.track.tempo) : 120;
+                }
+            }
+        } catch (_) {
+            STATE.audioData = null;
+        }
+        updateTrackInfoAndColors();
+    }
+
+    function updateTrackInfoAndColors() {
+        const item = Spicetify.Player.data?.item || Spicetify.Player.data?.track;
+        if (!item) return;
+
+        const titleEl = document.getElementById("agy-track-title");
+        const artistEl = document.getElementById("agy-track-artist");
+        const coverEl = document.getElementById("agy-track-cover");
+
+        const title = item.name || item.metadata?.title || "Неизвестный трек";
+        const artist = (item.artists && item.artists.map(a => a.name).join(", ")) || item.metadata?.artist_name || "Spotify";
+        const coverUrl = item.images?.[0]?.url || item.metadata?.image_xlarge_url || item.metadata?.image_url || "";
+
+        if (titleEl) titleEl.textContent = title;
+        if (artistEl) artistEl.textContent = artist;
+        if (coverEl && coverUrl) coverEl.src = coverUrl;
+
+        applyTargetPalette(item.uri || title);
+        updatePlayerTransportUI();
+    }
+
+    function applyTargetPalette(seedStr) {
+        if (CFG.paletteMode !== "auto" && FIXED_PALETTES[CFG.paletteMode]) {
+            STATE.targetColors = FIXED_PALETTES[CFG.paletteMode];
+            return;
+        }
+        const s = seedStr || "spotify";
+        let hash = 0;
+        for (let i = 0; i < s.length; i++) {
+            hash = ((hash << 5) - hash) + s.charCodeAt(i);
+            hash |= 0;
+        }
+        const hue1 = (Math.abs(hash) % 360) / 360;
+        const hue2 = (hue1 + 0.22) % 1.0;
+        const hue3 = (hue1 + 0.55) % 1.0;
+
+        STATE.targetColors = [
+            hslToRgb(hue1, 0.85, 0.54),
+            hslToRgb(hue2, 0.82, 0.50),
+            hslToRgb(hue3, 0.88, 0.56)
+        ];
+    }
+
+    function hslToRgb(h, s, l) {
+        const hue2rgb = (p, q, t) => {
+            if (t < 0) t += 1;
+            if (t > 1) t -= 1;
+            if (t < 1/6) return p + (q - p) * 6 * t;
+            if (t < 1/2) return q;
+            if (t < 2/3) return p + (q - p) * (2/3 - t) * 6;
+            return p;
+        };
+        const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+        const p = 2 * l - q;
+        return [hue2rgb(p, q, h + 1/3), hue2rgb(p, q, h), hue2rgb(p, q, h - 1/3)];
+    }
+
+    function stepSmoothAudioAndPhase(dt) {
+        // Low-pass filter frame delta so occasional OS timer jitter never causes stutters
+        STATE.smoothedDt += (dt - STATE.smoothedDt) * 0.2;
+        const smoothDt = STATE.smoothedDt;
+
+        const isPlaying = Spicetify.Player.isPlaying && Spicetify.Player.isPlaying();
+        const progressSec = (Spicetify.Player.getProgress ? Spicetify.Player.getProgress() : 0) / 1000.0;
+
+        if (!isPlaying) {
+            STATE.rawBass = 0;
+            STATE.rawMid = 0.12;
+            STATE.rawHigh = 0.08;
+            STATE.rawBeat = 0;
+        } else if (STATE.beats && STATE.beats.length > 0) {
+            let beatEnv = 0;
+            for (let i = 0; i < STATE.beats.length; i++) {
+                const b = STATE.beats[i];
+                if (progressSec >= b.start && progressSec <= b.start + b.duration) {
+                    const phase = (progressSec - b.start) / Math.max(0.08, b.duration);
+                    beatEnv = Math.sin(phase * Math.PI) * (b.confidence || 0.8);
+                    break;
+                }
+            }
+
+            let segBass = beatEnv * 0.8;
+            let segMid = 0.35;
+            let segHigh = 0.25;
+
+            if (STATE.segments && STATE.segments.length > 0) {
+                let low = 0, high = STATE.segments.length - 1;
+                while (low <= high) {
+                    const mid = (low + high) >>> 1;
+                    const s = STATE.segments[mid];
+                    if (progressSec < s.start) high = mid - 1;
+                    else if (progressSec > s.start + s.duration) low = mid + 1;
+                    else {
+                        const loudNorm = Math.min(1.0, Math.max(0.0, (s.loudness_max + 35) / 35));
+                        const pitches = s.pitches || [0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5];
+                        segBass = Math.max(beatEnv * 0.7, ((pitches[0] + pitches[1] + pitches[2]) / 3) * loudNorm);
+                        segMid = ((pitches[3] + pitches[4] + pitches[5] + pitches[6]) / 4) * loudNorm;
+                        segHigh = ((pitches[7] + pitches[8] + pitches[9] + pitches[10] + pitches[11]) / 5) * loudNorm;
+                        break;
+                    }
+                }
+            }
+
+            STATE.rawBass = segBass;
+            STATE.rawMid = segMid;
+            STATE.rawHigh = segHigh;
+            STATE.rawBeat = beatEnv;
+        } else {
+            const bps = (STATE.tempo || 120) / 60.0;
+            const wave = 0.5 - 0.5 * Math.cos(progressSec * bps * Math.PI * 2.0);
+            const smoothKick = Math.pow(wave, 1.8);
+            STATE.rawBass = smoothKick * 0.75;
+            STATE.rawMid = 0.4 + 0.25 * Math.sin(progressSec * 1.8);
+            STATE.rawHigh = 0.35 + 0.2 * Math.cos(progressSec * 3.1);
+            STATE.rawBeat = smoothKick;
+        }
+
+        const smooth = Math.min(0.985, Math.max(0.15, CFG.smoothness));
+        const alpha = 1.0 - Math.pow(smooth, smoothDt * 60.0 * 0.25);
+
+        STATE.bass += (STATE.rawBass - STATE.bass) * alpha;
+        STATE.mid  += (STATE.rawMid  - STATE.mid)  * alpha;
+        STATE.high += (STATE.rawHigh - STATE.high) * alpha;
+        STATE.beatPulse += (STATE.rawBeat - STATE.beatPulse) * alpha;
+
+        const colAlpha = Math.min(1.0, smoothDt * 1.8);
+        for (let c = 0; c < 3; c++) {
+            for (let k = 0; k < 3; k++) {
+                STATE.currentColors[c][k] += (STATE.targetColors[c][k] - STATE.currentColors[c][k]) * colAlpha;
+            }
+        }
+
+        const baseSpeed = CFG.flowSpeed;
+        const react = CFG.beatReactivity;
+        STATE.phaseTime += smoothDt * baseSpeed * (1.0 + STATE.mid * 0.35 * react);
+        STATE.warpPhase += smoothDt * baseSpeed * (1.0 + STATE.bass * 0.65 * react);
+        STATE.rotPhase  += smoothDt * baseSpeed * 0.20 * (1.0 + STATE.beatPulse * 0.25 * react);
+
+        if (STATE.fullscreenOpen) {
+            const coverEl = document.getElementById("agy-track-cover");
+            if (coverEl) {
+                const scale = 1.0 + STATE.beatPulse * 0.08 * CFG.zoomPulse;
+                coverEl.style.transform = `scale(${scale.toFixed(3)})`;
+            }
+            const badgeEl = document.getElementById("agy-beat-badge");
+            if (badgeEl) {
+                badgeEl.textContent = `BPM: ${STATE.tempo} • Плавность: ${Math.round(CFG.smoothness * 100)}% • Скорость: ${CFG.flowSpeed.toFixed(2)}x`;
+            }
+            updatePlayerTransportUI();
+        }
+    }
+
+    // =========================================================================
+    // WEBGL SHADER ENGINE (0: AURORA WAVES, 1: LIQUID GRADIENT, 2: LIGHTSPEED STARS)
+    // =========================================================================
+    let gl = null;
+    let program = null;
+    let uniforms = {};
+
+    const VERTEX_SHADER = `
+        attribute vec2 a_pos;
+        void main() {
+            gl_Position = vec4(a_pos, 0.0, 1.0);
+        }
+    `;
+
+    const FRAGMENT_SHADER = `
+        precision highp float;
+        uniform vec2 u_res;
+        uniform float u_phase;
+        uniform float u_warpPhase;
+        uniform float u_rotPhase;
+        uniform float u_bass;
+        uniform float u_mid;
+        uniform float u_high;
+        uniform float u_beat;
+        uniform float u_zoomPulse;
+        uniform float u_react;
+        uniform float u_glow;
+        uniform float u_isBg;
+        uniform int u_mode;
+        uniform vec3 u_col1;
+        uniform vec3 u_col2;
+        uniform vec3 u_col3;
+
+        float hash21(vec2 p) {
+            p = fract(p * vec2(123.34, 456.21));
+            p += dot(p, p + 45.32);
+            return fract(p.x * p.y);
+        }
+
+        // MODE 0: SILKY NORTHERN AURORA WAVES (Replaces ugly fractals with smooth velvet light curtains!)
+        vec3 renderAuroraWaves(vec2 uv) {
+            vec3 col = mix(u_col3, u_col1, 0.4) * 0.08 + vec3(0.015, 0.02, 0.05);
+            vec2 p = uv * (1.1 - u_bass * 0.08 * u_zoomPulse);
+            float t = u_phase * 0.75;
+
+            for (int i = 0; i < 4; i++) {
+                float fi = float(i);
+                float freq = 1.6 + fi * 0.55;
+                float speed = t * (0.65 + fi * 0.18) + fi * 1.9;
+                float amp = (0.28 + 0.09 * fi) * (1.0 + u_mid * 0.30 * u_react);
+                float wave = sin(p.x * freq + speed) * amp
+                           + cos(p.x * (freq * 1.7) - u_warpPhase * 0.55 + fi) * (amp * 0.42);
+                float offsetY = (fi - 1.5) * 0.34;
+                float d = abs(p.y - offsetY - wave);
+
+                float ribbon = exp(-d * (4.2 - u_beat * 0.8 * u_react)) * 0.55;
+                float core = 0.022 / (d * d + 0.028);
+
+                vec3 c = mix(u_col1, u_col2, 0.5 + 0.5 * sin(p.x * 0.8 + fi * 1.4 + t * 0.3));
+                c = mix(c, u_col3, fi / 3.0);
+
+                col += c * (ribbon + core * 0.45) * (0.45 + 0.35 * u_glow);
+            }
+
+            float vig = 1.0 - 0.25 * dot(uv * 0.65, uv * 0.65);
+            return col * vig;
+        }
+
+        // MODE 1: SILKY LIQUID MESH GRADIENT
+        vec3 renderLiquidGradient(vec2 uv) {
+            vec2 p = uv * (1.30 - u_bass * 0.10 * u_zoomPulse);
+            float t = u_phase * 0.80;
+
+            for (int i = 1; i < 4; i++) {
+                float fi = float(i);
+                p.x += 0.36 / fi * sin(fi * 2.1 * p.y + t + fi * 0.7);
+                p.y += 0.36 / fi * cos(fi * 2.1 * p.x + u_warpPhase * 0.70);
+            }
+
+            float w1 = 0.5 + 0.5 * sin(p.x * 2.0 + t);
+            float w2 = 0.5 + 0.5 * cos(p.y * 2.0 - t * 0.8);
+            float w3 = 0.5 + 0.5 * sin((p.x + p.y) * 1.5 + u_warpPhase);
+
+            vec3 col = mix(u_col1, u_col2, w1);
+            col = mix(col, u_col3, w2 * 0.72);
+            col += mix(u_col1, u_col3, 0.5) * (w3 * w3) * (0.28 + u_beat * 0.55 * u_react) * u_glow;
+
+            float vig = 1.0 - 0.32 * dot(uv * 0.65, uv * 0.65);
+            return col * vig;
+        }
+
+        // MODE 2: LIGHTSPEED HYPERSPACE WARP STARS (Long glowing radial star trails flying past!)
+        vec3 renderLightspeedStars(vec2 uv) {
+            // Subtle flight drift & zoom react
+            vec2 drift = vec2(sin(u_phase * 0.28), cos(u_phase * 0.21)) * 0.055;
+            vec2 p = (uv - drift) * (1.0 - u_bass * 0.07 * u_zoomPulse);
+
+            float r = length(p);
+            float a = atan(p.y, p.x);
+
+            // Deep space atmospheric backdrop + faint center hyperspace glow
+            vec3 spaceGlow = mix(u_col3, u_col1, 0.5 + 0.5 * sin(a * 2.0 + u_phase * 0.2));
+            vec3 col = vec3(0.010, 0.012, 0.032) + spaceGlow * (0.10 * exp(-r * 1.4));
+
+            float logR = log(max(r, 0.002));
+            float PI2 = 6.2831853;
+
+            // 3 depth layers of stars streaming toward the camera at lightspeed
+            for (float layer = 0.0; layer < 3.0; layer += 1.0) {
+                float N = 34.0 + layer * 18.0;
+                float aStep = PI2 / N;
+                float rStep = 0.90;
+                float spd = u_warpPhase * (1.15 + layer * 0.42);
+                float flowLogR = logR - spd;
+
+                float ia0 = floor((a + 3.14159265) / aStep);
+                float ir0 = floor(flowLogR / rStep);
+
+                // Check current + outer radial cell (dr = 0..1) and angular neighbors (-1..1) -> ZERO seam clipping!
+                for (float dr = 0.0; dr <= 1.0; dr += 1.0) {
+                    float ir = ir0 + dr;
+                    for (float da = -1.0; da <= 1.0; da += 1.0) {
+                        float ia = mod(ia0 + da + N, N);
+
+                        float h1 = hash21(vec2(ia + layer * 37.0, ir));
+                        float h2 = hash21(vec2(ia * 1.7 + 11.3, ir + layer * 19.0));
+                        float h3 = hash21(vec2(ia + 3.1, ir * 2.3 + layer * 7.0));
+
+                        // Skip some cells for natural random star distribution
+                        if (h1 < 0.28) continue;
+
+                        float starAngle = -3.14159265 + (ia + 0.15 + 0.70 * h2) * aStep;
+                        vec2 dir = vec2(cos(starAngle), sin(starAngle));
+
+                        // Head advances forward along exp(logR), tail stretches behind it!
+                        float headLog = (ir + 0.30 + 0.55 * h3) * rStep + spd;
+                        float streakLogLen = (0.28 + 0.36 * h1) * (0.75 + u_beat * 0.45 * u_react);
+                        float rHead = exp(headLog);
+                        float rTail = exp(headLog - streakLogLen);
+
+                        // Fade stars cleanly as they emerge from deep center and pass far edge
+                        float lifeFade = smoothstep(0.025, 0.16, rHead) * (1.0 - smoothstep(1.35, 2.50, rTail));
+                        if (lifeFade <= 0.001) continue;
+
+                        float along = dot(p, dir);
+                        if (along <= 0.0) continue;
+
+                        float clampedAlong = clamp(along, rTail, rHead);
+                        float perp = length(p - dir * clampedAlong);
+
+                        float tAlong = clamp((along - rTail) / max(rHead - rTail, 0.0001), 0.0, 1.0);
+                        float headBoost = smoothstep(0.0, 1.0, tAlong);
+                        float tailFade = pow(tAlong, 1.45);
+
+                        float thickness = mix(0.0008, 0.0038 + 0.0018 * h2, headBoost) * clamp(rHead * 0.75, 0.25, 1.35);
+                        float streakMask = smoothstep(thickness * 3.0, 0.0, perp) * tailFade;
+                        float aura = exp(-perp / max(thickness * 4.5, 0.002)) * tailFade * 0.32;
+
+                        vec3 trailTint = mix(u_col1, u_col2, h3);
+                        trailTint = mix(trailTint, u_col3, fract(h2 * 3.7) * 0.5);
+                        vec3 starColor = mix(trailTint, vec3(1.0, 0.99, 1.0), pow(tAlong, 2.2) * 0.85);
+
+                        float bright = (0.70 + 0.45 * h3) * (0.85 + 0.35 * u_glow) * (1.0 + u_beat * 0.35 * u_react);
+                        col += starColor * (streakMask * 1.25 + aura) * lifeFade * bright;
+                    }
+                }
+            }
+
+            return col;
+        }
+
+        void main() {
+            vec2 uv = (gl_FragCoord.xy * 2.0 - u_res.xy) / min(u_res.x, u_res.y);
+            vec3 color = vec3(0.0);
+
+            if (u_mode == 0) {
+                color = renderAuroraWaves(uv);
+            } else if (u_mode == 1) {
+                color = renderLiquidGradient(uv);
+            } else {
+                color = renderLightspeedStars(uv);
+            }
+
+            // Soft filmic tone-mapping + slightly deeper contrast in Live BG so track text stays super legible
+            color = color / (1.0 + color * 0.42);
+            if (u_isBg > 0.5) {
+                color *= 0.80;
+            }
+            gl_FragColor = vec4(color, 1.0);
+        }
+    `;
+
+    function initWebGL(canvas) {
+        gl = canvas.getContext("webgl", {
+            alpha: false,
+            antialias: false,
+            depth: false,
+            stencil: false,
+            preserveDrawingBuffer: false,
+            powerPreference: "low-power"
+        });
+        if (!gl) return false;
+
+        const createShader = (type, src) => {
+            const s = gl.createShader(type);
+            gl.shaderSource(s, src);
+            gl.compileShader(s);
+            if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+                console.error("[AGY Shader Error]", gl.getShaderInfoLog(s));
+                return null;
+            }
+            return s;
+        };
+
+        const vs = createShader(gl.VERTEX_SHADER, VERTEX_SHADER);
+        const fs = createShader(gl.FRAGMENT_SHADER, FRAGMENT_SHADER);
+        program = gl.createProgram();
+        gl.attachShader(program, vs);
+        gl.attachShader(program, fs);
+        gl.linkProgram(program);
+        gl.useProgram(program);
+
+        const buf = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, -1,1, 1,-1, 1,1]), gl.STATIC_DRAW);
+
+        const posLoc = gl.getAttribLocation(program, "a_pos");
+        gl.enableVertexAttribArray(posLoc);
+        gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 0, 0);
+
+        uniforms = {
+            res: gl.getUniformLocation(program, "u_res"),
+            phase: gl.getUniformLocation(program, "u_phase"),
+            warpPhase: gl.getUniformLocation(program, "u_warpPhase"),
+            rotPhase: gl.getUniformLocation(program, "u_rotPhase"),
+            bass: gl.getUniformLocation(program, "u_bass"),
+            mid: gl.getUniformLocation(program, "u_mid"),
+            high: gl.getUniformLocation(program, "u_high"),
+            beat: gl.getUniformLocation(program, "u_beat"),
+            zoomPulse: gl.getUniformLocation(program, "u_zoomPulse"),
+            react: gl.getUniformLocation(program, "u_react"),
+            glow: gl.getUniformLocation(program, "u_glow"),
+            isBg: gl.getUniformLocation(program, "u_isBg"),
+            mode: gl.getUniformLocation(program, "u_mode"),
+            col1: gl.getUniformLocation(program, "u_col1"),
+            col2: gl.getUniformLocation(program, "u_col2"),
+            col3: gl.getUniformLocation(program, "u_col3")
+        };
+        return true;
+    }
+
+    function renderLoop(now) {
+        if (!isAnyVisualActive() || document.hidden) {
+            STATE.rafId = null;
+            return;
+        }
+
+        const isPlaying = Spicetify.Player.isPlaying && Spicetify.Player.isPlaying();
+        let targetFps = STATE.fullscreenOpen ? 60 : (CFG.bgFpsCap || 30);
+        if (!STATE.windowFocused && !STATE.fullscreenOpen) {
+            targetFps = 12;
+        } else if (!isPlaying && !STATE.fullscreenOpen) {
+            targetFps = 15;
+        }
+
+        const minFrameInterval = 1000.0 / targetFps;
+        const elapsedMs = now - STATE.lastDrawTime;
+        // 1.5ms tolerance aligns cleanly with hardware VSync intervals (no judder!)
+        if (elapsedMs + 1.5 < minFrameInterval) {
+            STATE.rafId = requestAnimationFrame(renderLoop);
+            return;
+        }
+
+        // Advance accumulator cleanly to prevent drift & uneven frame pacing
+        if (elapsedMs > minFrameInterval * 2.5 || STATE.lastDrawTime === 0) {
+            STATE.lastDrawTime = now;
+        } else {
+            STATE.lastDrawTime += minFrameInterval;
+        }
+
+        const stepDt = STATE.lastStepTime ? Math.min(0.06, Math.max(0.005, (now - STATE.lastStepTime) * 0.001)) : (1.0 / targetFps);
+        STATE.lastStepTime = now;
+
+        const canvas = document.getElementById("agy-webgl-canvas");
+        if (!canvas) return;
+        if (!gl && !initWebGL(canvas)) return;
+
+        // Higher resolution in Lightspeed Stars mode so star streaks look razor-sharp!
+        const baseScale = STATE.shaderMode === 2 ? (STATE.fullscreenOpen ? 0.85 : 0.55) : (STATE.fullscreenOpen ? 0.72 : 0.36);
+        const w = Math.max(64, Math.floor(canvas.clientWidth * baseScale));
+        const h = Math.max(64, Math.floor(canvas.clientHeight * baseScale));
+        if (canvas.width !== w || canvas.height !== h) {
+            canvas.width = w;
+            canvas.height = h;
+            gl.viewport(0, 0, w, h);
+        }
+
+        stepSmoothAudioAndPhase(stepDt);
+
+        gl.uniform2f(uniforms.res, w, h);
+        gl.uniform1f(uniforms.phase, STATE.phaseTime);
+        gl.uniform1f(uniforms.warpPhase, STATE.warpPhase);
+        gl.uniform1f(uniforms.rotPhase, STATE.rotPhase);
+        gl.uniform1f(uniforms.bass, STATE.bass);
+        gl.uniform1f(uniforms.mid, STATE.mid);
+        gl.uniform1f(uniforms.high, STATE.high);
+        gl.uniform1f(uniforms.beat, STATE.beatPulse);
+        gl.uniform1f(uniforms.zoomPulse, CFG.zoomPulse);
+        gl.uniform1f(uniforms.react, CFG.beatReactivity);
+        gl.uniform1f(uniforms.glow, CFG.glowIntensity);
+        gl.uniform1f(uniforms.isBg, STATE.fullscreenOpen ? 0.0 : 1.0);
+        gl.uniform1i(uniforms.mode, STATE.shaderMode);
+        gl.uniform3fv(uniforms.col1, STATE.currentColors[0]);
+        gl.uniform3fv(uniforms.col2, STATE.currentColors[1]);
+        gl.uniform3fv(uniforms.col3, STATE.currentColors[2]);
+
+        gl.drawArrays(gl.TRIANGLES, 0, 6);
+        STATE.rafId = requestAnimationFrame(renderLoop);
+    }
+
+    // =========================================================================
+    // STATE TRANSITIONS: LIVE BG vs FULLSCREEN vs CS2 GAME MODE
+    // =========================================================================
+    function updateTransparencyVars() {
+        const panelAlpha = Math.max(0.06, Math.min(0.85, 1.0 - CFG.fgTransparency));
+        const cardAlpha = Math.max(0.10, Math.min(0.88, (1.0 - CFG.fgTransparency) * 1.18));
+        document.documentElement.style.setProperty("--agy-panel-alpha", panelAlpha.toFixed(2));
+        document.documentElement.style.setProperty("--agy-card-alpha", cardAlpha.toFixed(2));
+    }
+
+    function syncVisualModes() {
+        const overlay = document.getElementById("agy-visualizer-overlay");
+        if (!overlay) return;
+
+        updateTransparencyVars();
+        document.body.classList.toggle("agy-fullscreen-open", STATE.fullscreenOpen && !STATE.gameMode);
+
+        if (STATE.gameMode) {
+            overlay.classList.remove("fullscreen-mode", "bg-mode");
+            document.body.classList.remove("agy-live-bg", "agy-fullscreen-open");
+            document.getElementById("agy-btn-vis")?.classList.remove("active-vis");
+            document.getElementById("agy-btn-livebg")?.classList.remove("active-livebg");
+            if (STATE.rafId) {
+                cancelAnimationFrame(STATE.rafId);
+                STATE.rafId = null;
+            }
+            return;
+        }
+
+        if (STATE.fullscreenOpen) {
+            overlay.classList.remove("bg-mode");
+            overlay.classList.add("fullscreen-mode");
+            document.body.classList.remove("agy-live-bg");
+        } else if (STATE.liveBgOpen) {
+            overlay.classList.remove("fullscreen-mode");
+            overlay.classList.add("bg-mode");
+            document.body.classList.add("agy-live-bg");
+            applyDeepGlassPass();
+        } else {
+            overlay.classList.remove("fullscreen-mode", "bg-mode");
+            document.body.classList.remove("agy-live-bg");
+        }
+
+        const visBtn = document.getElementById("agy-btn-vis");
+        if (visBtn) visBtn.classList.toggle("active-vis", STATE.fullscreenOpen);
+
+        const bgBtn = document.getElementById("agy-btn-livebg");
+        if (bgBtn) {
+            bgBtn.classList.toggle("active-livebg", STATE.liveBgOpen);
+            bgBtn.textContent = STATE.liveBgOpen ? "🎨 Фон: ON" : "🎨 Фон";
+        }
+
+        if (isAnyVisualActive()) {
+            fetchTrackAudioAnalysis();
+            if (!STATE.rafId) {
+                STATE.lastDrawTime = 0;
+                STATE.lastStepTime = performance.now();
+                STATE.rafId = requestAnimationFrame(renderLoop);
+            }
+        } else if (STATE.rafId) {
+            cancelAnimationFrame(STATE.rafId);
+            STATE.rafId = null;
+        }
+    }
+
+    function toggleLiveBg() {
+        if (STATE.gameMode) {
+            Spicetify.showNotification?.("Отключите CS2 Mode для включения живого фона");
+            return;
+        }
+        STATE.liveBgOpen = !STATE.liveBgOpen;
+        CFG.liveBgEnabled = STATE.liveBgOpen;
+        saveConfig();
+        syncVisualModes();
+    }
+
+    function toggleFullscreenVisualizer() {
+        if (STATE.gameMode) {
+            Spicetify.showNotification?.("Отключите CS2 Mode для запуска заставки");
+            return;
+        }
+        STATE.fullscreenOpen = !STATE.fullscreenOpen;
+        if (STATE.fullscreenOpen) {
+            resetHudIdleTimer();
+        }
+        syncVisualModes();
+    }
+
+    function setShaderMode(modeIndex) {
+        STATE.shaderMode = modeIndex;
+        localStorage.setItem("agy_vis_mode", String(modeIndex));
+        document.querySelectorAll(".agy-mode-btn, .agy-shader-btn").forEach((btn) => {
+            const m = parseInt(btn.getAttribute("data-mode"), 10);
+            btn.classList.toggle("selected", m === modeIndex);
+            btn.classList.toggle("active", m === modeIndex);
+        });
+    }
+
+    function applyBehaviorPreset(presetName) {
+        const p = PRESETS[presetName];
+        if (!p) return;
+        CFG.preset = presetName;
+        CFG.smoothness = p.smoothness;
+        CFG.flowSpeed = p.flowSpeed;
+        CFG.beatReactivity = p.beatReactivity;
+        CFG.zoomPulse = p.zoomPulse;
+        CFG.glowIntensity = p.glowIntensity;
+        saveConfig();
+        syncSettingsUI();
+    }
+
+    function syncSettingsUI() {
+        document.querySelectorAll(".agy-preset-btn").forEach(btn => {
+            btn.classList.toggle("active", btn.getAttribute("data-preset") === CFG.preset);
+        });
+        document.querySelectorAll(".agy-shader-btn, .agy-mode-btn").forEach(btn => {
+            const m = parseInt(btn.getAttribute("data-mode"), 10);
+            btn.classList.toggle("active", m === STATE.shaderMode);
+            btn.classList.toggle("selected", m === STATE.shaderMode);
+        });
+
+        const setSlider = (id, val, text) => {
+            const el = document.getElementById(id);
+            const lbl = document.getElementById(id + "-val");
+            if (el) el.value = String(val);
+            if (lbl) lbl.textContent = text;
+        };
+
+        setSlider("agy-sl-smooth", Math.round(CFG.smoothness * 100), `${Math.round(CFG.smoothness * 100)}%`);
+        setSlider("agy-sl-speed", Math.round(CFG.flowSpeed * 100), `${CFG.flowSpeed.toFixed(2)}x`);
+        setSlider("agy-sl-react", Math.round(CFG.beatReactivity * 100), `${Math.round(CFG.beatReactivity * 100)}%`);
+        setSlider("agy-sl-zoom", Math.round(CFG.zoomPulse * 100), `${Math.round(CFG.zoomPulse * 100)}%`);
+        setSlider("agy-sl-fgtrans", Math.round(CFG.fgTransparency * 100), `${Math.round(CFG.fgTransparency * 100)}%`);
+        setSlider("agy-sl-glow", Math.round(CFG.glowIntensity * 100), `${Math.round(CFG.glowIntensity * 100)}%`);
+        setSlider("agy-sl-fps", Math.round(CFG.bgFpsCap), `${Math.round(CFG.bgFpsCap)} FPS`);
+
+        const palSel = document.getElementById("agy-sel-palette");
+        if (palSel) palSel.value = CFG.paletteMode;
+
+        updateTransparencyVars();
+    }
+
+    function resetHudIdleTimer() {
+        const overlay = document.getElementById("agy-visualizer-overlay");
+        if (!overlay) return;
+        overlay.classList.remove("hud-idle");
+        if (STATE.hudIdleTimer) clearTimeout(STATE.hudIdleTimer);
+        if (CFG.autoHideHud && STATE.fullscreenOpen && !STATE.settingsOpen) {
+            STATE.hudIdleTimer = setTimeout(() => {
+                if (STATE.fullscreenOpen && !STATE.settingsOpen) {
+                    overlay.classList.add("hud-idle");
+                }
+            }, 6000);
+        }
+    }
+
+    function setGameMode(enabled, reason = "manual") {
+        STATE.gameMode = enabled;
+        localStorage.setItem("agy_cs2_gamemode", String(enabled));
+        document.body.classList.toggle("agy-cs2-gamemode", enabled);
+
+        const gmBtn = document.getElementById("agy-btn-gamemode");
+        if (gmBtn) {
+            gmBtn.classList.toggle("active-gamemode", enabled);
+            gmBtn.textContent = enabled ? "🎮 CS2: ON" : "🎮 CS2";
+        }
+
+        if (enabled) {
+            STATE.fullscreenOpen = false;
+            syncVisualModes();
+            Spicetify.showNotification?.(
+                reason === "cs2"
+                    ? "⚡ Обнаружен CS2! Spotify переведен в ультра-легкий игровой режим."
+                    : "🎮 Игровой режим CS2 включен: анимации и живой фон отключены."
+            );
+        } else {
+            syncVisualModes();
+            Spicetify.showNotification?.("✨ Обычный режим Spotify восстановлен.");
+        }
+    }
+
+    // =========================================================================
+    // BUILD OVERLAY, CENTERED SETTINGS MODAL & NATIVE FLEX TOPBAR BUTTONS
+    // =========================================================================
+    document.getElementById("agy-visualizer-overlay")?.remove();
+    document.getElementById("agy-settings-panel")?.remove();
+    document.getElementById("agy-topbar-wrap")?.remove();
+
+    function createDOM() {
+        const overlay = document.createElement("div");
+        overlay.id = "agy-visualizer-overlay";
+        overlay.innerHTML = `
+            <canvas id="agy-webgl-canvas"></canvas>
+
+            <div class="agy-fullscreen-dock-wrap">
+                <div class="agy-vis-mode-bar">
+                    <button type="button" class="agy-vis-pill agy-mode-btn" data-mode="0">
+                        🌌 1. Неоновая Аврора
+                    </button>
+                    <button type="button" class="agy-vis-pill agy-mode-btn" data-mode="1">
+                        🌊 2. Жидкостный Градиент
+                    </button>
+                    <button type="button" class="agy-vis-pill agy-mode-btn" data-mode="2">
+                        🚀 3. Скорость света (Звёзды)
+                    </button>
+                    <button type="button" class="agy-vis-pill" id="agy-vis-open-settings">
+                        ⚙️ Настройки
+                    </button>
+                    <button type="button" class="agy-vis-pill" id="agy-vis-close">
+                        ✕ Обычный вид (Esc)
+                    </button>
+                </div>
+
+                <div class="agy-player-dock" id="agy-track-card-box">
+                    <div class="agy-dock-left">
+                        <img id="agy-track-cover" class="agy-track-cover" src="" alt="Cover" />
+                        <div class="agy-track-meta">
+                            <div id="agy-track-title" class="agy-track-title">Включите трек в Spotify</div>
+                            <div id="agy-track-artist" class="agy-track-artist">Плавная синхронизация активна</div>
+                            <div id="agy-beat-badge" class="agy-beat-badge">BPM: 120 • Плавность: 94%</div>
+                        </div>
+                    </div>
+
+                    <div class="agy-dock-center">
+                        <div class="agy-transport-btns">
+                            <button type="button" class="agy-icon-btn" id="agy-btn-prev" title="Предыдущий трек">⏮</button>
+                            <button type="button" class="agy-icon-btn" id="agy-btn-rew" title="Назад -5 сек">⏪</button>
+                            <button type="button" class="agy-icon-btn play-btn" id="agy-btn-playpause" title="Пуск / Пауза">⏯</button>
+                            <button type="button" class="agy-icon-btn" id="agy-btn-ffw" title="Вперед +5 сек">⏩</button>
+                            <button type="button" class="agy-icon-btn" id="agy-btn-next" title="Следующий трек">⏭</button>
+                        </div>
+                        <div class="agy-seek-row">
+                            <span class="agy-time-lbl" id="agy-time-cur">0:00</span>
+                            <input type="range" class="agy-seek-slider" id="agy-seek-bar" min="0" max="1000" value="0" />
+                            <span class="agy-time-lbl" id="agy-time-tot">0:00</span>
+                        </div>
+                    </div>
+
+                    <div class="agy-dock-right">
+                        <span style="font-size:15px;">🔊</span>
+                        <input type="range" class="agy-vol-slider" id="agy-vol-bar" min="0" max="100" value="80" title="Громкость Spotify" />
+                    </div>
+                </div>
+            </div>
+        `;
+        document.body.prepend(overlay);
+
+        const stPanel = document.createElement("div");
+        stPanel.id = "agy-settings-panel";
+        stPanel.innerHTML = `
+            <div class="agy-st-title">
+                <span>⚙️ Настройка визуала и прозрачности</span>
+                <span style="cursor:pointer;padding:2px 8px;" id="agy-st-close">✕</span>
+            </div>
+
+            <div class="agy-slider-row">
+                <div class="agy-slider-label"><span>Режим рисунка (для фона и заставки):</span></div>
+                <div class="agy-st-grid3">
+                    <button type="button" class="agy-shader-btn" data-mode="0">🌌 Аврора</button>
+                    <button type="button" class="agy-shader-btn" data-mode="1">🌊 Градиент</button>
+                    <button type="button" class="agy-shader-btn" data-mode="2">🚀 Звёзды</button>
+                </div>
+            </div>
+
+            <div class="agy-slider-row">
+                <div class="agy-slider-label"><span>Готовый характер движения:</span></div>
+                <div class="agy-st-grid3">
+                    <button type="button" class="agy-preset-btn" data-preset="zen">🌊 Дзен (Плавно)</button>
+                    <button type="button" class="agy-preset-btn" data-preset="flow">✨ Поток (Баланс)</button>
+                    <button type="button" class="agy-preset-btn" data-preset="club">⚡ Клуб (Под бит)</button>
+                </div>
+            </div>
+
+            <div class="agy-slider-row">
+                <div class="agy-slider-label">
+                    <span>Прозрачность панелей Spotify (Стекло)</span>
+                    <span class="agy-slider-val" id="agy-sl-fgtrans-val">62%</span>
+                </div>
+                <input type="range" class="agy-slider" id="agy-sl-fgtrans" min="15" max="92" value="62" />
+            </div>
+
+            <div class="agy-slider-row">
+                <div class="agy-slider-label">
+                    <span>Частота кадров фона (Экономия ЦП)</span>
+                    <span class="agy-slider-val" id="agy-sl-fps-val">30 FPS</span>
+                </div>
+                <input type="range" class="agy-slider" id="agy-sl-fps" min="15" max="60" step="5" value="30" />
+            </div>
+
+            <div class="agy-slider-row">
+                <div class="agy-slider-label">
+                    <span>Яркость самого градиента / звёзд</span>
+                    <span class="agy-slider-val" id="agy-sl-glow-val">100%</span>
+                </div>
+                <input type="range" class="agy-slider" id="agy-sl-glow" min="40" max="170" value="100" />
+            </div>
+
+            <div class="agy-slider-row">
+                <div class="agy-slider-label">
+                    <span>Плавность сглаживания (Инерция)</span>
+                    <span class="agy-slider-val" id="agy-sl-smooth-val">94%</span>
+                </div>
+                <input type="range" class="agy-slider" id="agy-sl-smooth" min="25" max="98" value="94" />
+            </div>
+
+            <div class="agy-slider-row">
+                <div class="agy-slider-label">
+                    <span>Скорость полёта / течения</span>
+                    <span class="agy-slider-val" id="agy-sl-speed-val">0.55x</span>
+                </div>
+                <input type="range" class="agy-slider" id="agy-sl-speed" min="10" max="220" value="55" />
+            </div>
+
+            <div class="agy-slider-row">
+                <div class="agy-slider-label">
+                    <span>Сила реакции на бит / басы</span>
+                    <span class="agy-slider-val" id="agy-sl-react-val">55%</span>
+                </div>
+                <input type="range" class="agy-slider" id="agy-sl-react" min="0" max="180" value="55" />
+            </div>
+
+            <div class="agy-slider-row">
+                <div class="agy-slider-label">
+                    <span>Пульсация камеры (Зум от баса)</span>
+                    <span class="agy-slider-val" id="agy-sl-zoom-val">12%</span>
+                </div>
+                <input type="range" class="agy-slider" id="agy-sl-zoom" min="0" max="100" value="12" />
+            </div>
+
+            <div class="agy-slider-row">
+                <div class="agy-slider-label"><span>Цветовая палитра</span></div>
+                <select class="agy-select" id="agy-sel-palette">
+                    <option value="auto">🎨 Автоматически под трек</option>
+                    <option value="cyber">💜 Киберпанк (Cyan & Magenta)</option>
+                    <option value="aurora">💚 Северное сияние (Emerald & Blue)</option>
+                    <option value="sunset">🧡 Закат (Gold & Crimson)</option>
+                    <option value="ocean">💙 Глубокий океан (Aqua & Indigo)</option>
+                </select>
+            </div>
+        `;
+        document.body.appendChild(stPanel);
+
+        const toggleSettingsModal = (e) => {
+            e?.stopPropagation();
+            STATE.settingsOpen = !STATE.settingsOpen;
+            stPanel.classList.toggle("open", STATE.settingsOpen);
+        };
+
+        document.getElementById("agy-vis-open-settings")?.addEventListener("click", toggleSettingsModal);
+        document.getElementById("agy-st-close")?.addEventListener("click", (e) => {
+            e.stopPropagation();
+            STATE.settingsOpen = false;
+            stPanel.classList.remove("open");
+        });
+
+        document.querySelectorAll(".agy-mode-btn, .agy-shader-btn").forEach((btn) => {
+            btn.addEventListener("click", (e) => {
+                e.stopPropagation();
+                setShaderMode(parseInt(btn.getAttribute("data-mode"), 10));
+            });
+        });
+
+        document.querySelectorAll(".agy-preset-btn").forEach(btn => {
+            btn.addEventListener("click", (e) => {
+                e.stopPropagation();
+                applyBehaviorPreset(btn.getAttribute("data-preset"));
+            });
+        });
+
+        const bindSlider = (id, prop, scale = 0.01) => {
+            const el = document.getElementById(id);
+            el?.addEventListener("input", () => {
+                if (prop !== "fgTransparency" && prop !== "bgFpsCap") CFG.preset = "custom";
+                CFG[prop] = parseFloat(el.value) * scale;
+                saveConfig();
+                syncSettingsUI();
+            });
+        };
+
+        bindSlider("agy-sl-fgtrans", "fgTransparency", 0.01);
+        bindSlider("agy-sl-fps", "bgFpsCap", 1.0);
+        bindSlider("agy-sl-glow", "glowIntensity", 0.01);
+        bindSlider("agy-sl-smooth", "smoothness", 0.01);
+        bindSlider("agy-sl-speed", "flowSpeed", 0.01);
+        bindSlider("agy-sl-react", "beatReactivity", 0.01);
+        bindSlider("agy-sl-zoom", "zoomPulse", 0.01);
+
+        document.getElementById("agy-sel-palette")?.addEventListener("change", (e) => {
+            CFG.paletteMode = e.target.value;
+            saveConfig();
+            updateTrackInfoAndColors();
+        });
+
+        document.getElementById("agy-btn-prev")?.addEventListener("click", () => Spicetify.Player.back?.());
+        document.getElementById("agy-btn-next")?.addEventListener("click", () => Spicetify.Player.next?.());
+        document.getElementById("agy-btn-playpause")?.addEventListener("click", () => {
+            Spicetify.Player.togglePlay?.();
+            setTimeout(updatePlayerTransportUI, 80);
+        });
+        document.getElementById("agy-btn-rew")?.addEventListener("click", () => {
+            const cur = Spicetify.Player.getProgress ? Spicetify.Player.getProgress() : 0;
+            Spicetify.Player.seek?.(Math.max(0, cur - 5000));
+        });
+        document.getElementById("agy-btn-ffw")?.addEventListener("click", () => {
+            const cur = Spicetify.Player.getProgress ? Spicetify.Player.getProgress() : 0;
+            const dur = Spicetify.Player.getDuration ? Spicetify.Player.getDuration() : cur + 5000;
+            Spicetify.Player.seek?.(Math.min(dur - 500, cur + 5000));
+        });
+
+        const seekBar = document.getElementById("agy-seek-bar");
+        const curTimeEl = document.getElementById("agy-time-cur");
+        seekBar?.addEventListener("mousedown", () => { STATE.isDraggingSeek = true; });
+        seekBar?.addEventListener("input", () => {
+            STATE.isDraggingSeek = true;
+            const dur = Spicetify.Player.getDuration ? Spicetify.Player.getDuration() : 0;
+            const targetMs = (parseFloat(seekBar.value) / 1000) * dur;
+            if (curTimeEl) curTimeEl.textContent = formatTimeMs(targetMs);
+        });
+        seekBar?.addEventListener("change", () => {
+            const dur = Spicetify.Player.getDuration ? Spicetify.Player.getDuration() : 0;
+            if (dur > 0) {
+                const targetMs = Math.floor((parseFloat(seekBar.value) / 1000) * dur);
+                Spicetify.Player.seek?.(targetMs);
+            }
+            setTimeout(() => { STATE.isDraggingSeek = false; }, 150);
+        });
+
+        const volBar = document.getElementById("agy-vol-bar");
+        volBar?.addEventListener("input", () => {
+            const v = Math.min(1, Math.max(0, parseFloat(volBar.value) / 100));
+            Spicetify.Player.setVolume?.(v);
+        });
+
+        document.getElementById("agy-vis-close")?.addEventListener("click", (e) => {
+            e.stopPropagation();
+            STATE.fullscreenOpen = false;
+            syncVisualModes();
+        });
+
+        overlay.addEventListener("mousemove", resetHudIdleTimer);
+
+        window.addEventListener("keydown", (e) => {
+            if (e.key === "Escape") {
+                if (STATE.settingsOpen) {
+                    STATE.settingsOpen = false;
+                    stPanel.classList.remove("open");
+                } else if (STATE.fullscreenOpen) {
+                    STATE.fullscreenOpen = false;
+                    syncVisualModes();
+                }
+            }
+        });
+
+        mountTopbarButtons(toggleSettingsModal);
+        syncSettingsUI();
+        syncVisualModes();
+    }
+
+    function mountTopbarButtons(toggleSettingsModal) {
+        if (document.getElementById("agy-topbar-wrap")) return;
+
+        const searchInput = document.querySelector('[data-testid="search-input"]')
+            || document.querySelector('input[role="combobox"]')
+            || document.querySelector('form[role="search"]');
+
+        const userWidget = document.querySelector('[data-testid="user-widget-link"]')
+            || document.querySelector('.main-userWidget-box')
+            || document.querySelector('.main-globalNav-link-icon');
+
+        let targetParent = null;
+        let insertBeforeEl = null;
+
+        if (userWidget && userWidget.parentElement) {
+            targetParent = userWidget.parentElement;
+            insertBeforeEl = userWidget;
+        } else if (searchInput) {
+            let p = searchInput.parentElement;
+            while (p && p.parentElement && window.getComputedStyle(p).display !== "flex" && p.clientWidth < 500) {
+                p = p.parentElement;
+            }
+            if (p && p.parentElement) {
+                targetParent = p.parentElement;
+                insertBeforeEl = p.nextSibling;
+            }
+        }
+
+        if (!targetParent) {
+            setTimeout(() => mountTopbarButtons(toggleSettingsModal), 600);
+            return;
+        }
+
+        const wrap = document.createElement("div");
+        wrap.id = "agy-topbar-wrap";
+        wrap.innerHTML = `
+            <button type="button" id="agy-btn-livebg" class="agy-btn ${STATE.liveBgOpen ? "active-livebg" : ""}" title="Включить/выключить живой фон">
+                ${STATE.liveBgOpen ? "🎨 Фон: ON" : "🎨 Фон"}
+            </button>
+            <button type="button" id="agy-btn-vis" class="agy-btn" title="Открыть полноэкранную заставку с плеером">
+                🌌 Экран
+            </button>
+            <button type="button" id="agy-btn-settings" class="agy-btn" title="Настроить стиль, прозрачность панелей и лимит FPS">
+                ⚙️
+            </button>
+            <button type="button" id="agy-btn-gamemode" class="agy-btn ${STATE.gameMode ? "active-gamemode" : ""}" title="Отключить нагрузку на GPU для макс. FPS в CS2">
+                ${STATE.gameMode ? "🎮 CS2: ON" : "🎮 CS2"}
+            </button>
+        `;
+
+        if (insertBeforeEl) {
+            targetParent.insertBefore(wrap, insertBeforeEl);
+        } else {
+            targetParent.prepend(wrap);
+        }
+
+        document.getElementById("agy-btn-livebg")?.addEventListener("click", (e) => {
+            e.stopPropagation();
+            toggleLiveBg();
+        });
+        document.getElementById("agy-btn-vis")?.addEventListener("click", (e) => {
+            e.stopPropagation();
+            toggleFullscreenVisualizer();
+        });
+        document.getElementById("agy-btn-settings")?.addEventListener("click", toggleSettingsModal);
+        document.getElementById("agy-btn-gamemode")?.addEventListener("click", (e) => {
+            e.stopPropagation();
+            setGameMode(!STATE.gameMode, "manual");
+        });
+    }
+
+    createDOM();
+    if (STATE.gameMode) {
+        document.body.classList.add("agy-cs2-gamemode");
+    }
+
+    Spicetify.Player.addEventListener("songchange", () => {
+        fetchTrackAudioAnalysis();
+        if (STATE.liveBgOpen) setTimeout(applyDeepGlassPass, 400);
+    });
+
+    Spicetify.Player.addEventListener("onplaypause", () => {
+        updatePlayerTransportUI();
+    });
+
+    if (Spicetify.Platform?.History?.listen) {
+        Spicetify.Platform.History.listen(() => {
+            if (STATE.liveBgOpen) setTimeout(applyDeepGlassPass, 250);
+        });
+    }
+
+    window.addEventListener("focus", () => { STATE.windowFocused = true; });
+    window.addEventListener("blur", () => { STATE.windowFocused = false; });
+
+    document.addEventListener("visibilitychange", () => {
+        if (document.hidden && STATE.rafId) {
+            cancelAnimationFrame(STATE.rafId);
+            STATE.rafId = null;
+        } else if (!document.hidden && isAnyVisualActive() && !STATE.rafId) {
+            STATE.lastDrawTime = 0;
+            STATE.lastStepTime = performance.now();
+            STATE.rafId = requestAnimationFrame(renderLoop);
+        }
+    });
+
+    setInterval(async () => {
+        try {
+            const res = await fetch("http://127.0.0.1:29876/status", { method: "GET" });
+            if (res.ok) {
+                const data = await res.json();
+                if (data.cs2Running && !STATE.cs2Detected) {
+                    STATE.cs2Detected = true;
+                    setGameMode(true, "cs2");
+                } else if (!data.cs2Running && STATE.cs2Detected) {
+                    STATE.cs2Detected = false;
+                    setGameMode(false, "cs2");
+                }
+            }
+        } catch (_) {}
+    }, 4000);
+})();
