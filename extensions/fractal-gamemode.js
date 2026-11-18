@@ -130,6 +130,12 @@
         return (STATE.fullscreenOpen || STATE.liveBgOpen) && !STATE.gameMode;
     }
 
+    const IS_MACOS = /Mac|Darwin/i.test(navigator.platform || navigator.userAgent || "")
+        || document.documentElement.classList.contains("spotify__os--is-macos");
+    if (IS_MACOS && document.body) {
+        document.body.classList.add("agy-mac");
+    }
+
     // =========================================================================
     // CSS STYLES (SEAMLESS UNIFIED GLASS + NO CROOKED HEADER/ACTIONBAR BOXES)
     // =========================================================================
@@ -534,6 +540,243 @@
         }
         body.agy-live-bg .J4_kkGYm5hjbZlztykxr,
         body.agy-live-bg .wYWhVPZoG93lR7ogMIug {
+            text-shadow: 0 2px 10px rgba(0, 0, 0, 0.72) !important;
+        }
+
+        /* =====================================================================
+           MACOS (xpui 1.3.9.x) SPECIFIC FIXES — WINDOWS REMAINS UNTOUCHED
+           ===================================================================== */
+        /* Prevent centered position:absolute search bar from overlapping #agy-topbar-wrap on MacBook widths */
+        body.agy-mac #global-nav-bar .gfH6yDykeeiL1y60Qzof {
+            position: relative !important;
+            left: auto !important;
+            right: auto !important;
+            flex: 1 1 180px !important;
+            min-width: 0 !important;
+            width: auto !important;
+            margin: 0 8px !important;
+        }
+        body.agy-mac #global-nav-bar .q6Ktr6tnG7LD6lULs88i {
+            width: 100% !important;
+            min-width: 140px !important;
+            max-width: 480px !important;
+        }
+        body.agy-mac #global-nav-bar .main-globalNav-contentRight {
+            flex-shrink: 0 !important;
+            align-items: center !important;
+            gap: 8px !important;
+            -webkit-app-region: no-drag !important;
+        }
+        body.agy-mac #agy-topbar-wrap {
+            margin: 0 2px !important;
+            gap: 4px !important;
+        }
+        body.agy-mac .agy-btn {
+            height: 28px !important;
+            padding: 0 9px !important;
+            font-size: 11px !important;
+        }
+
+        /* Preserve opaque --spice-sidebar on macOS so mask-image (NPV lyrics, chips, Jam) & badges never vanish */
+        html:has(body.agy-mac.agy-live-bg) {
+            background-color: transparent !important;
+            background-image: none !important;
+        }
+        body.agy-mac.agy-live-bg,
+        body.agy-mac.agy-live-bg .encore-dark-theme,
+        body.agy-mac.agy-live-bg .encore-dark-theme.encore-base-set {
+            --spice-sidebar: #0b0c12 !important;
+        }
+        body.agy-mac.agy-live-bg .PbMBx95owTmQYYdfnp3j,
+        body.agy-mac.agy-live-bg #global-nav-bar,
+        body.agy-mac.agy-live-bg .EmXZMILXH0bP7U461Va6,
+        body.agy-mac.agy-live-bg .G0r21Xb5HbCgpzJwqiev,
+        body.agy-mac.agy-live-bg .G0r21Xb5HbCgpzJwqiev > *,
+        body.agy-mac.agy-live-bg .Kx94YQtiJNrpz28E0OS4,
+        body.agy-mac.agy-live-bg .Kx94YQtiJNrpz28E0OS4 > *,
+        body.agy-mac.agy-live-bg .FXwSI5hLW1jmATuS2by2 {
+            background-color: transparent !important;
+            background-image: none !important;
+        }
+
+        /* Single unified glass scrim for macOS Left Sidebar, Main View & Right Sidebar */
+        body.agy-mac.agy-live-bg #Desktop_LeftSidebar_Id,
+        body.agy-mac.agy-live-bg .nWqHVdNL4CdxyvxYNFI8,
+        body.agy-mac.agy-live-bg #main-view,
+        body.agy-mac.agy-live-bg .BPRPH_jrStQIw2m2qfDl,
+        body.agy-mac.agy-live-bg .dMf_PkfPVTEuSmc11MZp {
+            background-color: rgba(8, 9, 15, var(--agy-panel-alpha, 0.38)) !important;
+            background-image: none !important;
+            border-radius: 8px !important;
+        }
+        /* Keep inner wrappers transparent so glass opacity never doubles or triples up */
+        body.agy-mac.agy-live-bg .Root__right-sidebar-peek,
+        body.agy-mac.agy-live-bg #Desktop_LeftSidebar_Id > *,
+        body.agy-mac.agy-live-bg #main-view > *,
+        body.agy-mac.agy-live-bg .yAneh8mS1FolwrgwEr9D,
+        body.agy-mac.agy-live-bg .z6ZLhF0EmhEF2bN197k5,
+        body.agy-mac.agy-live-bg .dbCEqrgHDm7nCSa9z4wx,
+        body.agy-mac.agy-live-bg .i5UqOWvaBT2XW_amYv2y,
+        body.agy-mac.agy-live-bg .JoXo3fH4qdbKl74YIlKM,
+        body.agy-mac.agy-live-bg .playlist-playlist-concertsFooter,
+        body.agy-mac.agy-live-bg .DHp5ZkYZOYXiNcykkySI,
+        body.agy-mac.agy-live-bg .OKnkskaEuNsndO4Y6zBT,
+        body.agy-mac.agy-live-bg .Dshb3JEkfFYLm4anAnDG,
+        body.agy-mac.agy-live-bg .F0SGXMDOeKDdviQXjpkM,
+        body.agy-mac.agy-live-bg .a9jaTL0VcuETa_Z2hzpj,
+        body.agy-mac.agy-live-bg .PI1Q5wXgEA1A_cwge9uW,
+        body.agy-mac.agy-live-bg .zd3Ir_sxPGuZ1SBd6hIZ,
+        body.agy-mac.agy-live-bg .WQqBmT4BARiJmNZ_WLVl,
+        body.agy-mac.agy-live-bg .main-view-container__mh-footer-container,
+        body.agy-mac.agy-live-bg .oXFJQS5H70WRNq_GE2xt,
+        body.agy-mac.agy-live-bg .YfEer99mHkr5fSkfhmXA,
+        body.agy-mac.agy-live-bg #Desktop_PanelContainer_Id,
+        body.agy-mac.agy-live-bg .SwoI_U_X4O3wXD7db3su,
+        body.agy-mac.agy-live-bg .SwoI_U_X4O3wXD7db3su:before,
+        body.agy-mac.agy-live-bg [data-npv-root],
+        body.agy-mac.agy-live-bg .hMmF6IL0WDN29KL01IzB,
+        body.agy-mac.agy-live-bg .L7axY6UmnjtUGsVK5bn0,
+        body.agy-mac.agy-live-bg .eOpL_ILvv_x_fGyC9AqU,
+        body.agy-mac.agy-live-bg .FLVv_OOACJfq2QXM9lM7,
+        body.agy-mac.agy-live-bg .QYUSmNvwjiwG7ViRn5mN.WIXLRqkC7_2cQAH9Ute4:before {
+            background-color: transparent !important;
+            background-image: none !important;
+        }
+
+        /* Eliminate crooked horizontal rectangles, header gradients & sticky tracklist shadow on macOS */
+        body.agy-mac.agy-live-bg .h1AjDPMDbQn9UTUl6owY,
+        body.agy-mac.agy-live-bg .FBhDTxAzWggCUgjJluMU,
+        body.agy-mac.agy-live-bg .N6W22Ky7W6I93tr3vrqE,
+        body.agy-mac.agy-live-bg .fiSCuGh0nrxciCHzFnDV,
+        body.agy-mac.agy-live-bg .L6jejehCdPRd1P_eTUP4,
+        body.agy-mac.agy-live-bg [data-testid="overscroll-background"],
+        body.agy-mac.agy-live-bg .A0hGajCN2_Y1J_AjxSJh,
+        body.agy-mac.agy-live-bg .JAqFwQzhVsvnypqQ62UZ,
+        body.agy-mac.agy-live-bg .JAqFwQzhVsvnypqQ62UZ:after,
+        body.agy-mac.agy-live-bg .BdIn51j4LL1yhShvJJgr,
+        body.agy-mac.agy-live-bg .BdIn51j4LL1yhShvJJgr:after,
+        body.agy-mac.agy-live-bg .T2XRKvkWneSSMSOCEo40,
+        body.agy-mac.agy-live-bg .rRzDzkFoPB1jsHaUjsDT,
+        body.agy-mac.agy-live-bg .LqifU3F9omKgKDwuq0OS,
+        body.agy-mac.agy-live-bg .DaFzhRDyNpM9dr4DBTM9,
+        body.agy-mac.agy-live-bg .Pi4qLQG4XYf18dR8XDGr,
+        body.agy-mac.agy-live-bg .zi6RmqyvWkAXQRvZQrty,
+        body.agy-mac.agy-live-bg ._RX6Cm0oNIzMrjxAwBeJ:after,
+        body.agy-mac.agy-live-bg .IZ6l0I0y06Jg0NsobQR9:before,
+        body.agy-mac.agy-live-bg .IZ6l0I0y06Jg0NsobQR9:after,
+        body.agy-mac.agy-live-bg .jIvhBdRKJMvoeqt3ggA4.P5ieHjDM1ekVDltwQ27c:after {
+            opacity: 0 !important;
+            background: transparent !important;
+            background-color: transparent !important;
+            background-image: none !important;
+            pointer-events: none !important;
+        }
+        body.agy-mac.agy-live-bg .hSRNeGZLrNvceg6eQQyQ.cpXIHirTYFnapjg6LvR3 {
+            background: transparent !important;
+            background-color: transparent !important;
+            box-shadow: none !important;
+        }
+
+        /* macOS NowPlayingView cards & NPV Lyrics card (keep mask readable!) */
+        body.agy-mac.agy-live-bg .VlCsUqwboi3b9EP1nuFM,
+        body.agy-mac.agy-live-bg .uE2vYh_p01JgcM66hLdA,
+        body.agy-mac.agy-live-bg .nmEvS3U1qfO4Atlf9o6O,
+        body.agy-mac.agy-live-bg [data-testid="lyrics-npv-section"],
+        body.agy-mac.agy-live-bg .DR40wFCkq02MAMDVavbQ.MVSP1_LOd8odRVo7IYgY {
+            background-color: rgba(14, 15, 26, var(--agy-card-alpha, 0.44)) !important;
+            border: 1px solid rgba(255, 255, 255, 0.09) !important;
+        }
+        body.agy-mac.agy-live-bg .DR40wFCkq02MAMDVavbQ .FOuUnTRQ4vzmdpbFOSWp {
+            -webkit-mask-image: linear-gradient(#0000 0 16px, #000 24px calc(100% - 64px), #0000 calc(100% - 16px) 100%) !important;
+            mask-image: linear-gradient(#0000 0 16px, #000 24px calc(100% - 64px), #0000 calc(100% - 16px) 100%) !important;
+        }
+
+        /* macOS Search Dropdown, Context Menus & Dialogs */
+        body.agy-mac.agy-live-bg .dz3ZHUphtOgbarQOZrl8 {
+            --background-base: rgba(12, 13, 21, 0.96) !important;
+            --background-elevated-base: rgba(14, 15, 24, 0.97) !important;
+            --background-highlight: rgba(255, 255, 255, 0.12) !important;
+            --background-elevated-highlight: rgba(14, 15, 24, 0.97) !important;
+            --text-subdued: rgba(235, 240, 255, 0.82) !important;
+            --spice-card: rgba(14, 15, 24, 0.97) !important;
+            --spice-main-elevated: rgba(14, 15, 24, 0.97) !important;
+            background: transparent !important;
+            background-color: transparent !important;
+            border: none !important;
+            box-shadow: none !important;
+        }
+        body.agy-mac.agy-live-bg .HrbnNN7vkqezs06y4T6p,
+        body.agy-mac.agy-live-bg .main-contextMenu-menu,
+        body.agy-mac.agy-live-bg .WGSCQk0KY2sMEgwUNJLG,
+        body.agy-mac.agy-live-bg .svkwA2IlmQCImZKANrdx,
+        body.agy-mac.agy-live-bg .IdSBvPRlGUkiBvoC79fs {
+            --background-base: rgba(12, 13, 21, 0.96) !important;
+            --background-elevated-base: rgba(14, 15, 24, 0.97) !important;
+            --background-highlight: rgba(255, 255, 255, 0.12) !important;
+            --background-elevated-highlight: rgba(255, 255, 255, 0.14) !important;
+            --text-subdued: rgba(235, 240, 255, 0.82) !important;
+            --spice-card: rgba(14, 15, 24, 0.97) !important;
+            --spice-main-elevated: rgba(14, 15, 24, 0.97) !important;
+            background: rgba(12, 13, 21, 0.96) !important;
+            background-color: rgba(12, 13, 21, 0.96) !important;
+            backdrop-filter: blur(20px) saturate(140%) !important;
+            border: 1px solid rgba(255, 255, 255, 0.14) !important;
+            box-shadow: 0 22px 54px rgba(0, 0, 0, 0.92) !important;
+        }
+
+        /* macOS Lyrics View & Cinema Mode (zero colored overlays, black outline, or right-sidebar seam) */
+        body.agy-mac.agy-live-bg .bm5I7yGVN8NXt6vH9eiC,
+        body.agy-mac.agy-live-bg .EW7K4621fZWOFX6wdnFp,
+        body.agy-mac.agy-live-bg .DR40wFCkq02MAMDVavbQ,
+        body.agy-mac.agy-live-bg .MVSP1_LOd8odRVo7IYgY,
+        body.agy-mac.agy-live-bg .QkWpHgKU0KPSQGTuVpP3,
+        body.agy-mac.agy-live-bg .z4Kedx_nHYLvEGdkMbze,
+        body.agy-mac.agy-live-bg .uRE1l8PrWlA8hNCDrLq9,
+        body.agy-mac.agy-live-bg .BKBhMtk7_HSsKiFLJtC_,
+        body.agy-mac.agy-live-bg .xT1RZwPYcz7B6Ce7d5_5 {
+            --lyrics-color-background: transparent !important;
+            --lyrics-color-active: #ffffff !important;
+            --lyrics-color-inactive: rgba(255, 255, 255, 0.52) !important;
+            --lyrics-color-passed: rgba(255, 255, 255, 0.42) !important;
+            --lyrics-color-messaging: rgba(255, 255, 255, 0.82) !important;
+            --cinema-mode-bg-color-from: transparent !important;
+            --cinema-mode-bg-color-to: transparent !important;
+            background-color: transparent !important;
+            background-image: none !important;
+        }
+        body.agy-mac.agy-live-bg .OaXGHrbiWJI_moHj0__w,
+        body.agy-mac.agy-live-bg .KWWXuxNH4iqU5uEf2xJA,
+        body.agy-mac.agy-live-bg .ibw5iBr_9rfIbUq535zM,
+        body.agy-mac.agy-live-bg .fZ3pFqjCmKNCThtxWPfu .hvQPnwN_Gk_By0KkOABW.TugkhLv6OMHryYr6BaXp {
+            opacity: 0 !important;
+            background: transparent !important;
+            background-color: transparent !important;
+            background-image: none !important;
+            pointer-events: none !important;
+        }
+        body.agy-mac.agy-live-bg .BKBhMtk7_HSsKiFLJtC_,
+        body.agy-mac.agy-live-bg .xT1RZwPYcz7B6Ce7d5_5 {
+            outline: none !important;
+            background: transparent !important;
+            background-color: transparent !important;
+        }
+        body.agy-mac.agy-live-bg .BKBhMtk7_HSsKiFLJtC_,
+        body.agy-mac.agy-live-bg .Root__lyrics-cinema:has(.bm5I7yGVN8NXt6vH9eiC) {
+            background-color: rgba(8, 9, 15, var(--agy-panel-alpha, 0.38)) !important;
+            border-radius: 8px !important;
+        }
+        body.agy-mac.agy-live-bg .Root:has(.BKBhMtk7_HSsKiFLJtC_, .Root__lyrics-cinema .EW7K4621fZWOFX6wdnFp) #main-view,
+        body.agy-mac.agy-live-bg .Root:not([data-right-sidebar-open-postEnter]):not([data-right-sidebar-open-duringEnter]):has(.BKBhMtk7_HSsKiFLJtC_, .Root__lyrics-cinema .EW7K4621fZWOFX6wdnFp) .dMf_PkfPVTEuSmc11MZp {
+            opacity: 0 !important;
+            background: transparent !important;
+            pointer-events: none !important;
+        }
+        body.agy-mac.agy-live-bg .F7dK_hSTIn8Dlw3NT4dD .t3jTARRdoLQZ0LowMbxg:after {
+            display: none !important;
+            background: none !important;
+        }
+        body.agy-mac.agy-live-bg .MFEBmMwUCW5Qmg8VwGim,
+        body.agy-mac.agy-live-bg .bm5I7yGVN8NXt6vH9eiC {
             text-shadow: 0 2px 10px rgba(0, 0, 0, 0.72) !important;
         }
 
@@ -957,7 +1200,10 @@
         if (!mainEl) return;
 
         // Clear background-color only on structural scroll viewports & page shells, never cards/buttons/images
-        const candidates = mainEl.querySelectorAll(".Root__top-container > div, .Root__main-view > div, .Root__nav-bar > div, aside");
+        const selector = IS_MACOS
+            ? ".Root > div, #main-view > div, #Desktop_LeftSidebar_Id > div, .dMf_PkfPVTEuSmc11MZp > div, aside"
+            : ".Root__top-container > div, .Root__main-view > div, .Root__nav-bar > div, aside";
+        const candidates = mainEl.querySelectorAll(selector);
         for (let i = 0; i < candidates.length; i++) {
             const el = candidates[i];
             if (el.hasAttribute("data-agy-glass")) continue;
@@ -966,7 +1212,12 @@
 
             const bg = cs.backgroundColor;
             if (bg === "rgb(18, 18, 18)" || bg === "rgb(0, 0, 0)" || bg === "rgb(16, 16, 16)") {
-                const isRootPanel = el.classList.contains("Root__main-view") || el.classList.contains("Root__nav-bar") || el.classList.contains("Root__right-sidebar");
+                const isRootPanel = el.classList.contains("Root__main-view")
+                    || el.classList.contains("Root__nav-bar")
+                    || el.classList.contains("Root__right-sidebar")
+                    || el.id === "main-view"
+                    || el.id === "Desktop_LeftSidebar_Id"
+                    || el.classList.contains("dMf_PkfPVTEuSmc11MZp");
                 el.setAttribute("data-agy-glass", isRootPanel ? "panel" : "transparent");
             }
         }
@@ -1539,6 +1790,7 @@
         if (!overlay) return;
 
         updateTransparencyVars();
+        if (IS_MACOS) document.body.classList.add("agy-mac");
         document.body.classList.toggle("agy-fullscreen-open", STATE.fullscreenOpen && !STATE.gameMode);
 
         if (STATE.gameMode) {
@@ -1992,10 +2244,17 @@
         let targetParent = null;
         let insertBeforeEl = null;
 
-        if (userWidget && userWidget.parentElement) {
+        if (IS_MACOS && userWidget) {
+            const navRight = userWidget.closest(".main-globalNav-contentRight");
+            if (navRight) {
+                targetParent = navRight;
+                insertBeforeEl = navRight.firstElementChild;
+            }
+        }
+        if (!targetParent && userWidget && userWidget.parentElement) {
             targetParent = userWidget.parentElement;
             insertBeforeEl = userWidget;
-        } else if (searchInput) {
+        } else if (!targetParent && searchInput) {
             let p = searchInput.parentElement;
             while (p && p.parentElement && window.getComputedStyle(p).display !== "flex" && p.clientWidth < 500) {
                 p = p.parentElement;
