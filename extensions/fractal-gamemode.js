@@ -324,13 +324,26 @@
             pointer-events: none !important;
         }
 
-        /* Sticky Topbar on scroll ("▶ OG Buda" / Playlist title): let Spotify fade opacity 0->1 cleanly on scroll so title NEVER overlaps tracks! */
+        /* Smoothly fade the bottom of Artist hero banners (.under-main-view / .rYVDSuYxVcgAONzJGphz) so scrolling never shows a hard 516px cut! */
+        body.agy-live-bg .under-main-view,
+        body.agy-live-bg .rYVDSuYxVcgAONzJGphz,
+        body.agy-live-bg .WAmvjaMK2oaiwwuJvjpC {
+            -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 68%, transparent 100%) !important;
+            mask-image: linear-gradient(to bottom, #000 0%, #000 68%, transparent 100%) !important;
+            background-color: transparent !important;
+        }
+
+        /* Sticky Topbar on scroll ("▶ OG Buda" / Playlist title): make topbar solid dark immediately when title fades in so tracks NEVER overlap! */
         body.agy-live-bg .main-topBar-background,
         body.agy-live-bg .main-topBar-overlay,
-        body.agy-live-bg .artist-artistDiscography-topBar.artist-artistDiscography-topBarScrolled {
-            background: rgba(10, 11, 18, 0.94) !important;
-            background-color: rgba(10, 11, 18, 0.94) !important;
+        body.agy-live-bg .artist-artistDiscography-topBar.artist-artistDiscography-topBarScrolled,
+        body.agy-live-bg .main-topBar-container:has(.main-entityHeader-topbarContentFadeIn) .main-topBar-background {
+            background: rgba(10, 11, 18, 0.95) !important;
+            background-color: rgba(10, 11, 18, 0.95) !important;
             background-image: none !important;
+        }
+        body.agy-live-bg .main-topBar-container:has(.main-entityHeader-topbarContentFadeIn) .main-topBar-background {
+            opacity: 1 !important;
         }
         body.agy-live-bg .main-topBar-background:after {
             display: none !important;
