@@ -324,13 +324,32 @@
             pointer-events: none !important;
         }
 
-        /* Smoothly fade the bottom of Artist hero banners (.under-main-view / .rYVDSuYxVcgAONzJGphz) so scrolling never shows a hard 516px cut! */
+        /* Smoothly fade the bottom of Artist hero banners (.under-main-view / .MlWLm9_5qALi6Ay0_OCr / .FNyVAJwiyJvKSs7fgcmI) & hide 40vh scroll curtain! */
         body.agy-live-bg .under-main-view,
+        body.agy-live-bg .MlWLm9_5qALi6Ay0_OCr,
+        body.agy-live-bg .FNyVAJwiyJvKSs7fgcmI,
         body.agy-live-bg .rYVDSuYxVcgAONzJGphz,
         body.agy-live-bg .WAmvjaMK2oaiwwuJvjpC {
             -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 68%, transparent 100%) !important;
             mask-image: linear-gradient(to bottom, #000 0%, #000 68%, transparent 100%) !important;
+            background: transparent !important;
             background-color: transparent !important;
+        }
+        /* Hide Spotify's opaque #121212 scroll-fade curtain (824.css) that painted a 40vh grey rectangle over scrolled artist content */
+        body.agy-live-bg .venMPE3QitySGonlITLf,
+        body.agy-live-bg .venMPE3QitySGonlITLf:after,
+        body.agy-live-bg .AE3dcjFNJ9068_vrnLB6,
+        body.agy-live-bg .AE3dcjFNJ9068_vrnLB6:after,
+        body.agy-live-bg .P1kwly6O5plr1VQVdOLV,
+        body.agy-live-bg [data-testid="overscroll-background"] {
+            display: none !important;
+            opacity: 0 !important;
+            background: transparent !important;
+        }
+        /* Fade Artist hero photo cleanly to transparent using Spotify's own --scroll variable as user scrolls down */
+        body.agy-live-bg .b7x0AwQ51vLACMAHB71B,
+        body.agy-live-bg .L0UgUY1nWxdZ3XyrJNMt {
+            opacity: clamp(0, calc(1 - var(--scroll, 0) * 1.4), 1) !important;
         }
 
         /* Sticky Topbar on scroll ("▶ OG Buda" / Playlist title): make topbar solid dark immediately when title fades in so tracks NEVER overlap! */
