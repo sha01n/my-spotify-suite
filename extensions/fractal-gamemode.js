@@ -350,7 +350,7 @@
             border: none !important;
             box-shadow: none !important;
         }
-        /* Style the ACTUAL inner card container (#search-dropdown > div / .ATzSlFakPhgCcp6m2wgQ) + menus/modals */
+        /* Style the ACTUAL inner card container (#search-dropdown > div / .ATzSlFakPhgCcp6m2wgQ) + menus/modals (NO backdrop-filter blur -> zero hover lag!) */
         body.agy-live-bg #search-dropdown > div,
         body.agy-live-bg [data-testid="search-dropdown"] > div,
         body.agy-live-bg [data-testid="recent-searches"] > div,
@@ -359,21 +359,24 @@
         body.agy-live-bg [data-testid="context-menu"],
         body.agy-live-bg [role="menu"],
         body.agy-live-bg [role="dialog"],
-        body.agy-live-bg .tippy-box,
-        body.agy-live-bg [data-floating-ui-portal] > div,
         body.agy-live-bg .ReactModalPortal > div {
-            --background-base: rgba(12, 13, 21, 0.96) !important;
-            --background-elevated-base: rgba(14, 15, 24, 0.97) !important;
+            --background-base: rgba(12, 13, 21, 0.97) !important;
+            --background-elevated-base: rgba(14, 15, 24, 0.98) !important;
             --background-highlight: rgba(255, 255, 255, 0.12) !important;
             --background-elevated-highlight: rgba(255, 255, 255, 0.14) !important;
             --text-subdued: rgba(235, 240, 255, 0.82) !important;
-            --spice-card: rgba(14, 15, 24, 0.97) !important;
-            --spice-main-elevated: rgba(14, 15, 24, 0.97) !important;
+            --spice-card: rgba(14, 15, 24, 0.98) !important;
+            --spice-main-elevated: rgba(14, 15, 24, 0.98) !important;
             background: rgba(12, 13, 21, 0.96) !important;
             background-color: rgba(12, 13, 21, 0.96) !important;
-            backdrop-filter: blur(20px) saturate(140%) !important;
             border: 1px solid rgba(255, 255, 255, 0.14) !important;
-            box-shadow: 0 22px 54px rgba(0, 0, 0, 0.92) !important;
+            box-shadow: 0 12px 32px rgba(0, 0, 0, 0.82) !important;
+        }
+        /* Keep hover tooltips lightweight (zero blur / zero heavy shadow) so Play-button hover never stutters */
+        body.agy-live-bg .tippy-box,
+        body.agy-live-bg [data-floating-ui-portal] > div {
+            --background-elevated-base: rgba(16, 17, 26, 0.97) !important;
+            --background-base: rgba(16, 17, 26, 0.97) !important;
         }
         body.agy-live-bg #search-dropdown [role="row"]:hover,
         body.agy-live-bg #search-dropdown [aria-selected="true"],
@@ -421,13 +424,13 @@
         }
         /* Single unified glass scrim for Cinema NowPlaying & Cinema Lyrics (covers full screen without seams) */
         body.agy-live-bg .wtCMUhX_QmNKSCghbq4h,
-        body.agy-live-bg .Root__lyrics-cinema:has(.wYWhVPZoG93lR7ogMIug) {
+        body.agy-live-bg.agy-cinema-lyrics .Root__lyrics-cinema {
             background-color: rgba(8, 9, 15, var(--agy-panel-alpha, 0.38)) !important;
             border-radius: 8px !important;
         }
         /* Prevent .Root__right-sidebar / .Root__main-view underneath Cinema from creating a 312px dark vertical band on the right */
-        body.agy-live-bg .Root__top-container:has(.Root__cinema-view, .Root__lyrics-cinema .Tnv3V9xlHwTLGJ2K1Bfg) .Root__main-view,
-        body.agy-live-bg .Root__top-container:not([data-right-sidebar-open-postEnter]):not([data-right-sidebar-open-duringEnter]):has(.Root__cinema-view, .Root__lyrics-cinema .Tnv3V9xlHwTLGJ2K1Bfg) .Root__right-sidebar {
+        body.agy-live-bg.agy-cinema-active .Root__main-view,
+        body.agy-live-bg.agy-cinema-active .Root__top-container:not([data-right-sidebar-open-postEnter]):not([data-right-sidebar-open-duringEnter]) .Root__right-sidebar {
             opacity: 0 !important;
             background: transparent !important;
             pointer-events: none !important;
@@ -1962,8 +1965,30 @@
     if (Spicetify.Platform?.History?.listen) {
         Spicetify.Platform.History.listen(() => {
             if (STATE.liveBgOpen) setTimeout(applyDeepGlassPass, 250);
+            setTimeout(syncCinemaState, 120);
         });
     }
+
+    function syncCinemaState() {
+        const hasCinemaView = !!document.querySelector(".Root__cinema-view");
+        const lyricsCinema = document.querySelector(".Root__lyrics-cinema");
+        const hasLyricsCinema = !!(lyricsCinema && lyricsCinema.querySelector(".Tnv3V9xlHwTLGJ2K1Bfg, .wYWhVPZoG93lR7ogMIug") && window.getComputedStyle(lyricsCinema).display !== "none");
+        document.body.classList.toggle("agy-cinema-active", hasCinemaView || hasLyricsCinema);
+        document.body.classList.toggle("agy-cinema-lyrics", hasLyricsCinema);
+    }
+
+    // Shallow observers (subtree: false) avoid ANY invalidation work when hovering card Play buttons
+    setTimeout(() => {
+        const topContainer = document.querySelector(".Root__top-container");
+        if (topContainer) {
+            new MutationObserver(syncCinemaState).observe(topContainer, { childList: true, subtree: false });
+        }
+        const lyricsCinema = document.querySelector(".Root__lyrics-cinema");
+        if (lyricsCinema) {
+            new MutationObserver(syncCinemaState).observe(lyricsCinema, { childList: true, attributes: true, attributeFilter: ["style", "class"] });
+        }
+        syncCinemaState();
+    }, 1000);
 
     window.addEventListener("focus", () => { STATE.windowFocused = true; });
     window.addEventListener("blur", () => { STATE.windowFocused = false; });
