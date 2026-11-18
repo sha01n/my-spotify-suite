@@ -267,7 +267,7 @@
             background-image: none !important;
         }
 
-        /* Make inner scroll wrappers completely transparent so opacity NEVER doubles up */
+        /* Make inner scroll wrappers & page sections completely transparent so opacity NEVER stacks into horizontal bands! */
         body.agy-live-bg .Root__main-view > *,
         body.agy-live-bg .Root__nav-bar > *,
         body.agy-live-bg [data-agy-glass="transparent"],
@@ -280,19 +280,41 @@
         body.agy-live-bg .playlist-playlist-page,
         body.agy-live-bg .playlist-playlist-playlist,
         body.agy-live-bg .playlist-playlist-playlistContent,
+        body.agy-live-bg .I5gPGkX7nJaKDMRuOyf2,
+        body.agy-live-bg .u9i__FHAyXJecXMPsrLQ,
+        body.agy-live-bg .GECIboaMmkIqHDKwQ3vR,
+        body.agy-live-bg .z0ow24AABLbFsQt7mYDF,
+        body.agy-live-bg .ErNDIeqOIhQ9kGfrxqS_,
         body.agy-live-bg .Root__now-playing-bar,
         body.agy-live-bg footer {
+            --background-base: transparent !important;
             background-color: transparent !important;
         }
 
-        /* COMPLETELY ELIMINATE THE CROOKED HORIZONTAL RECTANGLES & SEAMS IN PLAYLISTS/HOME/TOPBAR! */
+        /* Re-protect buttons/chips inside main after clearing --background-base on inner sections */
+        body.agy-live-bg main .encore-bright-accent-set {
+            --background-base: #1ed760 !important;
+            --background-highlight: #3be477 !important;
+            --background-press: #1abc54 !important;
+            color: #000000 !important;
+        }
+        body.agy-live-bg main .encore-inverted-light-set {
+            --background-base: #ffffff !important;
+            --background-highlight: #f0f0f0 !important;
+            --background-press: #c7c7c7 !important;
+            color: #000000 !important;
+        }
+        body.agy-live-bg main .encore-over-media-set {
+            --background-base: rgba(0, 0, 0, 0.68) !important;
+        }
+
+        /* COMPLETELY ELIMINATE THE CROOKED HORIZONTAL GRADIENT BANDS IN ARTIST/PLAYLISTS/HOME */
         body.agy-live-bg .main-entityHeader-backgroundColor,
         body.agy-live-bg .main-entityHeader-overlay,
         body.agy-live-bg .main-actionBarBackground-background,
         body.agy-live-bg .playlist-playlist-actionBarBackground-background,
+        body.agy-live-bg .qX9fArJh2KKOBVrXzuuH,
         body.agy-live-bg .main-home-homeHeader,
-        body.agy-live-bg .main-topBar-background,
-        body.agy-live-bg .main-topBar-overlay,
         body.agy-live-bg .main-topBar-mixingBackground,
         body.agy-live-bg .playlist-playlist-mixingBackground {
             opacity: 0 !important;
@@ -300,6 +322,18 @@
             background-color: transparent !important;
             background-image: none !important;
             pointer-events: none !important;
+        }
+
+        /* Sticky Topbar on scroll ("▶ OG Buda" / Playlist title): let Spotify fade opacity 0->1 cleanly on scroll so title NEVER overlaps tracks! */
+        body.agy-live-bg .main-topBar-background,
+        body.agy-live-bg .main-topBar-overlay,
+        body.agy-live-bg .artist-artistDiscography-topBar.artist-artistDiscography-topBarScrolled {
+            background: rgba(10, 11, 18, 0.94) !important;
+            background-color: rgba(10, 11, 18, 0.94) !important;
+            background-image: none !important;
+        }
+        body.agy-live-bg .main-topBar-background:after {
+            display: none !important;
         }
 
         /* Remove the crooked top edge gradient fade / mask seam & sticky header box shadow */
