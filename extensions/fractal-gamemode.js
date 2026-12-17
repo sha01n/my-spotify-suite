@@ -100,6 +100,7 @@
         lastDrawTime: 0,
         lastStepTime: 0,
         smoothedDt: 1.0 / 30.0,
+        lastBadgeText: "",
         targetColors: [
             [0.08, 0.92, 0.65],
             [0.12, 0.58, 0.96],
@@ -238,6 +239,8 @@
             --spice-player: transparent !important;
             --spice-card: rgba(16, 17, 28, var(--agy-card-alpha, 0.44)) !important;
             --spice-main-elevated: rgba(16, 17, 28, var(--agy-card-alpha, 0.44)) !important;
+            --chevrons-button-backdrop-filter: none !important;
+            --user-edit-header-blur: none !important;
         }
 
         /* PROTECT Spotify Green Play Buttons & White Active Filter Chips! */
@@ -470,6 +473,14 @@
         /* Isolate card hover style/layout recalculations inside main view */
         body.agy-live-bg .Root__main-view {
             contain: layout style !important;
+        }
+        /* Prevent Spotify 1.3.14+ backdrop-filter (grayscale/blur) from forcing expensive GPU readbacks over Live BG */
+        body.agy-live-bg .Root__main-view header,
+        body.agy-live-bg .Root__main-view section,
+        body.agy-live-bg .Root__nav-bar button,
+        body.agy-live-bg [style*="backdrop-filter"] {
+            -webkit-backdrop-filter: none !important;
+            backdrop-filter: none !important;
         }
         body.agy-live-bg #search-dropdown [role="row"]:hover,
         body.agy-live-bg #search-dropdown [aria-selected="true"],
@@ -1449,7 +1460,11 @@
             }
             const badgeEl = document.getElementById("agy-beat-badge");
             if (badgeEl) {
-                badgeEl.textContent = `BPM: ${STATE.tempo} • Плавность: ${Math.round(CFG.smoothness * 100)}% • Скорость: ${CFG.flowSpeed.toFixed(2)}x`;
+                const nextBadge = `BPM: ${STATE.tempo} • Плавность: ${Math.round(CFG.smoothness * 100)}% • Скорость: ${CFG.flowSpeed.toFixed(2)}x`;
+                if (STATE.lastBadgeText !== nextBadge) {
+                    STATE.lastBadgeText = nextBadge;
+                    badgeEl.textContent = nextBadge;
+                }
             }
             updatePlayerTransportUI();
         }
@@ -1654,7 +1669,7 @@
             depth: false,
             stencil: false,
             preserveDrawingBuffer: false,
-            powerPreference: "low-power"
+            powerPreference: IS_MACOS ? "low-power" : "high-performance"
         });
         if (!gl) return false;
 
@@ -1714,14 +1729,21 @@
         if (STATE.fullscreenOpen || targetFps >= 55) {
             STATE.rafId = requestAnimationFrame(renderLoop);
         } else {
-            // Avoid 240Hz empty rAF wakeups in Live BG mode: sleep until ~4ms before next target VSync
-            const waitMs = Math.max(4, Math.floor(1000.0 / targetFps) - 4);
-            STATE.timerId = setTimeout(() => {
-                STATE.timerId = null;
-                if (isAnyVisualActive() && !document.hidden) {
-                    STATE.rafId = requestAnimationFrame(renderLoop);
-                }
-            }, waitMs);
+            // Avoid 240Hz empty rAF wakeups in Live BG mode: anchor sleep to STATE.lastDrawTime
+            const minFrameInterval = 1000.0 / targetFps;
+            const nextDue = STATE.lastDrawTime > 0 ? (STATE.lastDrawTime + minFrameInterval) : (performance.now() + minFrameInterval);
+            const remainMs = nextDue - performance.now();
+            if (remainMs <= 4.5) {
+                STATE.rafId = requestAnimationFrame(renderLoop);
+            } else {
+                const waitMs = Math.max(2, Math.floor(remainMs - 3.5));
+                STATE.timerId = setTimeout(() => {
+                    STATE.timerId = null;
+                    if (isAnyVisualActive() && !document.hidden) {
+                        STATE.rafId = requestAnimationFrame(renderLoop);
+                    }
+                }, waitMs);
+            }
         }
     }
 
@@ -2248,7 +2270,7 @@
         syncVisualModes();
     }
 
-    function mountTopbarButtons(toggleSettingsModal) {
+    function mountTopbarButtons(toggleSettingsModal, attempt = 0) {
         if (document.getElementById("agy-topbar-wrap")) return;
 
         const searchInput = document.querySelector('[data-testid="search-input"]')
@@ -2284,7 +2306,9 @@
         }
 
         if (!targetParent) {
-            setTimeout(() => mountTopbarButtons(toggleSettingsModal), 600);
+            if (attempt < 45) {
+                setTimeout(() => mountTopbarButtons(toggleSettingsModal, attempt + 1), 600);
+            }
             return;
         }
 

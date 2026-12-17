@@ -33,6 +33,25 @@ if (Test-Path $xpuiSpa) {
     }
 }
 
+$prefsPath = Join-Path $env:APPDATA "Spotify\prefs"
+if (Test-Path $prefsPath) {
+    $orig = [System.IO.File]::ReadAllText($prefsPath)
+    $updated = $orig
+    if ($updated -match '(?m)^ui\.hardware_acceleration=') {
+        $updated = [regex]::Replace($updated, '(?m)^ui\.hardware_acceleration=false\r?$', 'ui.hardware_acceleration=true')
+    } else {
+        if ($updated.Length -gt 0 -and -not $updated.EndsWith("`n")) { $updated += "`r`n" }
+        $updated += "ui.hardware_acceleration=true`r`n"
+    }
+    if ($updated -notmatch '(?m)^storage\.size=') {
+        if ($updated.Length -gt 0 -and -not $updated.EndsWith("`n")) { $updated += "`r`n" }
+        $updated += "storage.size=1024`r`n"
+    }
+    if ($updated -ne $orig) {
+        [System.IO.File]::WriteAllText($prefsPath, $updated, (New-Object System.Text.UTF8Encoding($false)))
+    }
+}
+
 Write-Output "[4/4] Re-backing up and applying Spicetify..."
 & $SpicetifyExe config extensions fractal-gamemode.js
 & $SpicetifyExe backup apply

@@ -35,6 +35,28 @@ $Cs2Active = $false
 
 $TargetBgProcesses = @("Spotify", "steamwebhelper", "Discord", "iCUE")
 
+function Ensure-SpotifyHardwareAccelPrefs {
+    $prefsPath = Join-Path $env:APPDATA "Spotify\prefs"
+    if (-not (Test-Path $prefsPath)) { return }
+    try {
+        $orig = [System.IO.File]::ReadAllText($prefsPath)
+        $updated = $orig
+        if ($updated -match '(?m)^ui\.hardware_acceleration=') {
+            $updated = [regex]::Replace($updated, '(?m)^ui\.hardware_acceleration=false\r?$', 'ui.hardware_acceleration=true')
+        } else {
+            if ($updated.Length -gt 0 -and -not $updated.EndsWith("`n")) { $updated += "`r`n" }
+            $updated += "ui.hardware_acceleration=true`r`n"
+        }
+        if ($updated -notmatch '(?m)^storage\.size=') {
+            if ($updated.Length -gt 0 -and -not $updated.EndsWith("`n")) { $updated += "`r`n" }
+            $updated += "storage.size=1024`r`n"
+        }
+        if ($updated -ne $orig) {
+            [System.IO.File]::WriteAllText($prefsPath, $updated, (New-Object System.Text.UTF8Encoding($false)))
+        }
+    } catch {}
+}
+
 function Ensure-SpicetifyPatched {
     $spotifyApps = Join-Path $env:APPDATA "Spotify\Apps"
     $xpuiSpa = Join-Path $spotifyApps "xpui.spa"
@@ -73,15 +95,33 @@ function Ensure-SpicetifyPatched {
             }
             & $spicetifyExe config extensions fractal-gamemode.js 2>$null
             & $spicetifyExe backup apply 2>$null
+            Ensure-SpotifyHardwareAccelPrefs
             if ($wasRunning -and (-not (Get-Process -Name "Spotify" -ErrorAction SilentlyContinue))) {
                 $spotifyExe = Join-Path $env:APPDATA "Spotify\Spotify.exe"
-                if (Test-Path $spotifyExe) { Start-Process $spotifyExe }
+                if (Test-Path $spotifyExe) {
+                    $startup = New-CimInstance -ClassName Win32_ProcessStartup -Property @{ ShowWindow = [uint16]1 } -ClientOnly
+                    Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
+                        CommandLine = "`"$spotifyExe`""
+                        ProcessStartupInformation = $startup
+                    } | Out-Null
+                }
             }
         } catch {}
     }
 }
 
 function Optimize-BackgroundForCS2([bool]$EnableGameMode, [bool]$DoRamTrim) {
+    $spotifyGpuPids = @()
+    if (-not $EnableGameMode) {
+        try {
+            $spotifyGpuPids = @(
+                Get-CimInstance Win32_Process -Filter "Name='Spotify.exe'" -ErrorAction SilentlyContinue |
+                Where-Object { $_.CommandLine -match '--type=gpu-process' } |
+                ForEach-Object { [int]$_.ProcessId }
+            )
+        } catch {}
+    }
+
     foreach ($name in $TargetBgProcesses) {
         $procs = Get-Process -Name $name -ErrorAction SilentlyContinue
         if (-not $procs) { continue }
@@ -93,6 +133,8 @@ function Optimize-BackgroundForCS2([bool]$EnableGameMode, [bool]$DoRamTrim) {
                     if ($DoRamTrim) {
                         [void][MemoryTrimmer]::EmptyWorkingSet($proc.Handle)
                     }
+                } elseif ($name -eq "Spotify" -and ($spotifyGpuPids -contains $proc.Id)) {
+                    $proc.PriorityClass = [System.Diagnostics.ProcessPriorityClass]::AboveNormal
                 } else {
                     $proc.PriorityClass = [System.Diagnostics.ProcessPriorityClass]::Normal
                 }
@@ -116,6 +158,7 @@ function Optimize-BackgroundForCS2([bool]$EnableGameMode, [bool]$DoRamTrim) {
 }
 
 Write-Host "[CS2 Guard] Waiting for cs2.exe... (Press Ctrl+C to exit)" -ForegroundColor Green
+Ensure-SpotifyHardwareAccelPrefs
 
 try {
     while ($true) {
