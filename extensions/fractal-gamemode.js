@@ -73,13 +73,16 @@
     // =========================================================================
     // RUNTIME STATE
     // =========================================================================
+    localStorage.removeItem("agy_cs2_gamemode");
+
     const STATE = {
         fullscreenOpen: false,
         liveBgOpen: CFG.liveBgEnabled,
         settingsOpen: false,
         isDraggingSeek: false,
         shaderMode: parseInt(localStorage.getItem("agy_vis_mode") || "2", 10),
-        gameMode: localStorage.getItem("agy_cs2_gamemode") === "true",
+        manualGameMode: localStorage.getItem("agy_cs2_manual") === "true",
+        gameMode: localStorage.getItem("agy_cs2_manual") === "true",
         cs2Detected: false,
         windowFocused: document.hasFocus ? document.hasFocus() : true,
         audioData: null,
@@ -279,6 +282,14 @@
         /* Make inner scroll wrappers & page sections completely transparent so opacity NEVER stacks into horizontal bands! */
         body.agy-live-bg .Root__main-view > *,
         body.agy-live-bg .Root__nav-bar > *,
+        body.agy-live-bg .Root__right-sidebar > *,
+        body.agy-live-bg .Root__right-sidebar-peek,
+        body.agy-live-bg #Desktop_PanelContainer_Id,
+        body.agy-live-bg [data-npv-root],
+        body.agy-live-bg .vVF0gCDG9l8RCOK3_2kw,
+        body.agy-live-bg .main-nowPlayingView-contentWrapper,
+        body.agy-live-bg .main-yourLibraryX-libraryContainer,
+        body.agy-live-bg .main-yourLibraryX-library,
         body.agy-live-bg [data-agy-glass="transparent"],
         body.agy-live-bg .main-view-container,
         body.agy-live-bg .main-view-container__scroll-node,
@@ -300,31 +311,51 @@
             background-color: transparent !important;
         }
 
-        /* Re-protect buttons/chips inside main after clearing --background-base on inner sections */
-        body.agy-live-bg main .encore-bright-accent-set {
+        /* Re-protect buttons/chips inside main, right sidebar & nav bar after clearing --background-base on inner sections */
+        body.agy-live-bg main .encore-bright-accent-set,
+        body.agy-live-bg .Root__right-sidebar .encore-bright-accent-set,
+        body.agy-live-bg .Root__nav-bar .encore-bright-accent-set {
             --background-base: #1ed760 !important;
             --background-highlight: #3be477 !important;
             --background-press: #1abc54 !important;
             color: #000000 !important;
         }
-        body.agy-live-bg main .encore-inverted-light-set {
+        body.agy-live-bg main .encore-inverted-light-set,
+        body.agy-live-bg .Root__right-sidebar .encore-inverted-light-set,
+        body.agy-live-bg .Root__nav-bar .encore-inverted-light-set {
             --background-base: #ffffff !important;
             --background-highlight: #f0f0f0 !important;
             --background-press: #c7c7c7 !important;
             color: #000000 !important;
         }
-        body.agy-live-bg main .encore-over-media-set {
+        body.agy-live-bg main .encore-over-media-set,
+        body.agy-live-bg .Root__right-sidebar .encore-over-media-set,
+        body.agy-live-bg .Root__nav-bar .encore-over-media-set {
             --background-base: rgba(0, 0, 0, 0.68) !important;
+        }
+        body.agy-live-bg .Root__right-sidebar .main-nowPlayingView-section,
+        body.agy-live-bg [data-testid="lyrics-npv-section"] {
+            background-color: rgba(14, 15, 26, var(--agy-card-alpha, 0.44)) !important;
+            border: 1px solid rgba(255, 255, 255, 0.09) !important;
+        }
+        body.agy-live-bg .vVF0gCDG9l8RCOK3_2kw:after,
+        body.agy-live-bg .Dm_tXf4_OMK2m7UbfxgV.i7X8RVjZPy66Kx0dUHIK:before {
+            display: none !important;
+            box-shadow: none !important;
+            background: transparent !important;
         }
 
         /* COMPLETELY ELIMINATE THE CROOKED HORIZONTAL GRADIENT BANDS IN ARTIST/PLAYLISTS/HOME */
         body.agy-live-bg .main-entityHeader-backgroundColor,
+        body.agy-live-bg .main-entityHeader-backgroundColor[data-seamless-gradient],
         body.agy-live-bg .main-entityHeader-overlay,
         body.agy-live-bg .main-actionBarBackground-background,
         body.agy-live-bg .playlist-playlist-actionBarBackground-background,
+        body.agy-live-bg .playlist-playlist-actionBarBackground-background[data-seamless-gradient],
         body.agy-live-bg .qX9fArJh2KKOBVrXzuuH,
         body.agy-live-bg .main-home-homeHeader,
         body.agy-live-bg .main-topBar-mixingBackground,
+        body.agy-live-bg .main-topBar-mixingBackground:after,
         body.agy-live-bg .playlist-playlist-mixingBackground {
             opacity: 0 !important;
             background: transparent !important;
@@ -521,21 +552,28 @@
         }
         body.agy-live-bg .Root__cinema-view,
         body.agy-live-bg .Root__lyrics-cinema,
-        body.agy-live-bg .wtCMUhX_QmNKSCghbq4h {
+        body.agy-live-bg .wtCMUhX_QmNKSCghbq4h,
+        body.agy-live-bg .bqyjjRCBJEN5LJ13mPoV {
+            --cinema-mode-bg-color-from: transparent !important;
+            --cinema-mode-bg-color-to: transparent !important;
             outline: none !important;
             background: transparent !important;
             background-color: transparent !important;
+            background-image: none !important;
         }
         /* Single unified glass scrim for Cinema NowPlaying & Cinema Lyrics (covers full screen without seams) */
         body.agy-live-bg .wtCMUhX_QmNKSCghbq4h,
+        body.agy-live-bg .bqyjjRCBJEN5LJ13mPoV.aQaxpTyx7ikw49R57CS3,
         body.agy-live-bg.agy-cinema-lyrics .Root__lyrics-cinema {
             background-color: rgba(8, 9, 15, var(--agy-panel-alpha, 0.38)) !important;
             border-radius: 8px !important;
         }
-        /* Prevent .Root__right-sidebar / .Root__main-view underneath Cinema from creating a 312px dark vertical band on the right */
+        /* Prevent .Root__right-sidebar / .Root__main-view / .Root__nav-bar underneath Cinema from creating a 312px dark vertical band on the right */
         body.agy-live-bg.agy-cinema-active .Root__main-view,
-        body.agy-live-bg.agy-cinema-active .Root__top-container:not([data-right-sidebar-open-postEnter]):not([data-right-sidebar-open-duringEnter]) .Root__right-sidebar {
+        body.agy-live-bg.agy-cinema-active .Root__nav-bar,
+        html:not([data-right-sidebar-open-postEnter]):not([data-right-sidebar-open-duringEnter]) body.agy-live-bg.agy-cinema-active .Root__top-container:not([data-right-sidebar-open-postEnter]):not([data-right-sidebar-open-duringEnter]) .Root__right-sidebar {
             opacity: 0 !important;
+            visibility: hidden !important;
             background: transparent !important;
             pointer-events: none !important;
         }
@@ -1231,7 +1269,7 @@
         // Clear background-color only on structural scroll viewports & page shells, never cards/buttons/images
         const selector = IS_MACOS
             ? ".Root > div, #main-view > div, #Desktop_LeftSidebar_Id > div, .dMf_PkfPVTEuSmc11MZp > div, aside"
-            : ".Root__top-container > div, .Root__main-view > div, .Root__nav-bar > div, aside";
+            : ".Root__top-container > div, .Root__main-view > div, .Root__nav-bar > div, .Root__right-sidebar > div, aside";
         const candidates = mainEl.querySelectorAll(selector);
         for (let i = 0; i < candidates.length; i++) {
             const el = candidates[i];
@@ -1970,7 +2008,10 @@
 
     function setGameMode(enabled, reason = "manual") {
         STATE.gameMode = enabled;
-        localStorage.setItem("agy_cs2_gamemode", String(enabled));
+        if (reason === "manual") {
+            STATE.manualGameMode = enabled;
+            localStorage.setItem("agy_cs2_manual", String(enabled));
+        }
         document.body.classList.toggle("agy-cs2-gamemode", enabled);
 
         const gmBtn = document.getElementById("agy-btn-gamemode");
@@ -1988,6 +2029,8 @@
                     : "🎮 Игровой режим CS2 включен: анимации и живой фон отключены."
             );
         } else {
+            STATE.lastDrawTime = 0;
+            STATE.lastStepTime = performance.now();
             syncVisualModes();
             Spicetify.showNotification?.("✨ Обычный режим Spotify восстановлен.");
         }
@@ -2372,23 +2415,38 @@
     }
 
     function syncCinemaState() {
-        const hasCinemaView = !!document.querySelector(IS_MACOS ? ".Root__cinema-view, .BKBhMtk7_HSsKiFLJtC_" : ".Root__cinema-view");
+        const hasLegacyCinema = !!document.querySelector(IS_MACOS ? ".Root__cinema-view, .BKBhMtk7_HSsKiFLJtC_" : ".Root__cinema-view");
+        const npvCinema = document.querySelector(".bqyjjRCBJEN5LJ13mPoV");
+        const hasNpvCinema = !!(npvCinema && (npvCinema.classList.contains("aQaxpTyx7ikw49R57CS3") || npvCinema.getAttribute("aria-hidden") === "false"));
         const lyricsCinema = document.querySelector(".Root__lyrics-cinema");
-        const hasLyricsCinema = !!(lyricsCinema && lyricsCinema.querySelector(IS_MACOS ? ".Tnv3V9xlHwTLGJ2K1Bfg, .wYWhVPZoG93lR7ogMIug, .EW7K4621fZWOFX6wdnFp, .bm5I7yGVN8NXt6vH9eiC" : ".Tnv3V9xlHwTLGJ2K1Bfg, .wYWhVPZoG93lR7ogMIug") && window.getComputedStyle(lyricsCinema).display !== "none");
-        document.body.classList.toggle("agy-cinema-active", hasCinemaView || hasLyricsCinema);
+        const hasLyricsCinema = !!(lyricsCinema && lyricsCinema.childElementCount > 0 && window.getComputedStyle(lyricsCinema).display !== "none");
+        document.body.classList.toggle("agy-cinema-active", hasLegacyCinema || hasNpvCinema || hasLyricsCinema);
         document.body.classList.toggle("agy-cinema-lyrics", hasLyricsCinema);
+    }
+
+    const observedCinemaEls = new WeakSet();
+    function bindNpvCinemaObserver() {
+        const npvCinema = document.querySelector(".bqyjjRCBJEN5LJ13mPoV");
+        if (npvCinema && !observedCinemaEls.has(npvCinema)) {
+            observedCinemaEls.add(npvCinema);
+            new MutationObserver(syncCinemaState).observe(npvCinema, { attributes: true, attributeFilter: ["class", "aria-hidden"] });
+        }
     }
 
     // Shallow observers (subtree: false) avoid ANY invalidation work when hovering card Play buttons
     setTimeout(() => {
         const topContainer = document.querySelector(IS_MACOS ? ".Root__top-container, .PbMBx95owTmQYYdfnp3j" : ".Root__top-container");
         if (topContainer) {
-            new MutationObserver(syncCinemaState).observe(topContainer, { childList: true, subtree: false });
+            new MutationObserver(() => {
+                bindNpvCinemaObserver();
+                syncCinemaState();
+            }).observe(topContainer, { childList: true, subtree: false });
         }
         const lyricsCinema = document.querySelector(".Root__lyrics-cinema");
         if (lyricsCinema) {
             new MutationObserver(syncCinemaState).observe(lyricsCinema, { childList: true, attributes: true, attributeFilter: ["style", "class"] });
         }
+        bindNpvCinemaObserver();
         syncCinemaState();
     }, 1000);
 
@@ -2407,17 +2465,23 @@
 
     setInterval(async () => {
         try {
-            const res = await fetch("http://127.0.0.1:29876/status", { method: "GET" });
+            const res = await fetch("http://127.0.0.1:29876/status", { method: "GET", cache: "no-store" });
             if (res.ok) {
                 const data = await res.json();
-                if (data.cs2Running && !STATE.cs2Detected) {
-                    STATE.cs2Detected = true;
-                    setGameMode(true, "cs2");
-                } else if (!data.cs2Running && STATE.cs2Detected) {
-                    STATE.cs2Detected = false;
-                    setGameMode(false, "cs2");
+                if (data.cs2Running) {
+                    if (!STATE.cs2Detected) {
+                        STATE.cs2Detected = true;
+                        if (!STATE.gameMode) setGameMode(true, "cs2");
+                    }
+                } else {
+                    if (STATE.cs2Detected) {
+                        STATE.cs2Detected = false;
+                        if (!STATE.manualGameMode && STATE.gameMode) {
+                            setGameMode(false, "cs2");
+                        }
+                    }
                 }
             }
         } catch (_) {}
-    }, 4000);
+    }, 2500);
 })();

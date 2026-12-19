@@ -31,28 +31,78 @@ $WasCs2Running = $false
 $LastCheck = [DateTime]::MinValue
 $LastTrim = [DateTime]::MinValue
 $LastSpicetifyCheck = [DateTime]::MinValue
+$LastWarpRecovery = [DateTime]::MinValue
 $Cs2Active = $false
 
 $TargetBgProcesses = @("Spotify", "steamwebhelper", "Discord", "iCUE")
 
 function Ensure-SpotifyHardwareAccelPrefs {
     $prefsPath = Join-Path $env:APPDATA "Spotify\prefs"
-    if (-not (Test-Path $prefsPath)) { return }
+    if (Test-Path $prefsPath) {
+        try {
+            $orig = [System.IO.File]::ReadAllText($prefsPath)
+            $updated = $orig
+            if ($updated -match '(?m)^ui\.hardware_acceleration=') {
+                $updated = [regex]::Replace($updated, '(?m)^ui\.hardware_acceleration=false\r?$', 'ui.hardware_acceleration=true')
+            } else {
+                if ($updated.Length -gt 0 -and -not $updated.EndsWith("`n")) { $updated += "`r`n" }
+                $updated += "ui.hardware_acceleration=true`r`n"
+            }
+            if ($updated -notmatch '(?m)^storage\.size=') {
+                if ($updated.Length -gt 0 -and -not $updated.EndsWith("`n")) { $updated += "`r`n" }
+                $updated += "storage.size=1024`r`n"
+            }
+            if ($updated -ne $orig) {
+                [System.IO.File]::WriteAllText($prefsPath, $updated, (New-Object System.Text.UTF8Encoding($false)))
+            }
+        } catch {}
+    }
+
+    # Prevent Spotify --minimized at Windows boot from triggering 1.3.14 gpu_probe occluded_or_timeout WARP fallback
     try {
-        $orig = [System.IO.File]::ReadAllText($prefsPath)
-        $updated = $orig
-        if ($updated -match '(?m)^ui\.hardware_acceleration=') {
-            $updated = [regex]::Replace($updated, '(?m)^ui\.hardware_acceleration=false\r?$', 'ui.hardware_acceleration=true')
-        } else {
-            if ($updated.Length -gt 0 -and -not $updated.EndsWith("`n")) { $updated += "`r`n" }
-            $updated += "ui.hardware_acceleration=true`r`n"
+        $runKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+        $runVal = (Get-ItemProperty -Path $runKey -Name "Spotify" -ErrorAction SilentlyContinue).Spotify
+        if ($runVal -and $runVal -match '--minimized') {
+            $newRunVal = ($runVal -replace '\s*--minimized\b', '').Trim()
+            Set-ItemProperty -Path $runKey -Name "Spotify" -Value $newRunVal -ErrorAction SilentlyContinue
+            Write-Host "[CS2 Guard] Removed --minimized from Spotify autostart Run key." -ForegroundColor Yellow
         }
-        if ($updated -notmatch '(?m)^storage\.size=') {
-            if ($updated.Length -gt 0 -and -not $updated.EndsWith("`n")) { $updated += "`r`n" }
-            $updated += "storage.size=1024`r`n"
-        }
-        if ($updated -ne $orig) {
-            [System.IO.File]::WriteAllText($prefsPath, $updated, (New-Object System.Text.UTF8Encoding($false)))
+    } catch {}
+}
+
+function Start-SpotifyNormalWindow {
+    $spotifyExe = Join-Path $env:APPDATA "Spotify\Spotify.exe"
+    if (Test-Path $spotifyExe) {
+        $startup = New-CimInstance -ClassName Win32_ProcessStartup -Property @{ ShowWindow = [uint16]1 } -ClientOnly
+        Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
+            CommandLine = "`"$spotifyExe`""
+            ProcessStartupInformation = $startup
+        } | Out-Null
+    }
+}
+
+function Ensure-SpotifyHardwareAccelActive([bool]$ForceImmediate = $false) {
+    if ($Cs2Active) { return }
+    $now = [DateTime]::UtcNow
+    if (-not $ForceImmediate -and (($now - $LastWarpRecovery).TotalMinutes -lt 10)) { return }
+    if ($ForceImmediate -and $LastWarpRecovery -ne [DateTime]::MinValue -and (($now - $LastWarpRecovery).TotalSeconds -lt 30)) { return }
+
+    Ensure-SpotifyHardwareAccelPrefs
+
+    try {
+        $spProcs = @(Get-CimInstance Win32_Process -Filter "Name='Spotify.exe'" -ErrorAction SilentlyContinue)
+        if ($spProcs.Count -eq 0) { return }
+
+        $hasBadGpu = $null -ne ($spProcs | Where-Object { $_.CommandLine -match '--use-angle=d3d11-warp-webgl|--disable-gpu-compositing' })
+        $hasGpuCrash = $null -ne ($spProcs | Where-Object { $_.CommandLine -match '--gpu-recent-crash-count=[1-9]' })
+
+        if ($hasBadGpu -and -not $hasGpuCrash) {
+            Write-Host "[CS2 Guard] Detected Spotify software WARP fallback. Restarting with hardware GPU..." -ForegroundColor Yellow
+            $script:LastWarpRecovery = $now
+            Get-Process -Name "Spotify" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            Start-Sleep -Milliseconds 800
+            Ensure-SpotifyHardwareAccelPrefs
+            Start-SpotifyNormalWindow
         }
     } catch {}
 }
@@ -97,14 +147,7 @@ function Ensure-SpicetifyPatched {
             & $spicetifyExe backup apply 2>$null
             Ensure-SpotifyHardwareAccelPrefs
             if ($wasRunning -and (-not (Get-Process -Name "Spotify" -ErrorAction SilentlyContinue))) {
-                $spotifyExe = Join-Path $env:APPDATA "Spotify\Spotify.exe"
-                if (Test-Path $spotifyExe) {
-                    $startup = New-CimInstance -ClassName Win32_ProcessStartup -Property @{ ShowWindow = [uint16]1 } -ClientOnly
-                    Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
-                        CommandLine = "`"$spotifyExe`""
-                        ProcessStartupInformation = $startup
-                    } | Out-Null
-                }
+                Start-SpotifyNormalWindow
             }
         } catch {}
     }
@@ -175,50 +218,72 @@ try {
                 Optimize-BackgroundForCS2 -EnableGameMode $true -DoRamTrim $true
             } elseif (-not $Cs2Active -and $WasCs2Running) {
                 $WasCs2Running = $false
-                Write-Host "[CS2 Guard] CS2 closed. Restoring normal priorities." -ForegroundColor Cyan
+                Write-Host "[CS2 Guard] CS2 closed. Restoring normal priorities & checking GPU acceleration." -ForegroundColor Cyan
                 Optimize-BackgroundForCS2 -EnableGameMode $false -DoRamTrim $false
+                Ensure-SpotifyHardwareAccelActive -ForceImmediate $true
             } elseif ($Cs2Active) {
                 # Trim RAM every 45 seconds while CS2 is active, enforce priorities every 2.5s
                 $trimNow = (($now - $LastTrim).TotalSeconds -ge 45)
                 if ($trimNow) { $LastTrim = $now }
                 Optimize-BackgroundForCS2 -EnableGameMode $true -DoRamTrim $trimNow
             } else {
-                # When not in CS2, check every 60 seconds if Spotify auto-updated and wiped Spicetify
+                # When not in CS2, check every 60 seconds for Spotify auto-update or WARP software fallback
                 if (($now - $LastSpicetifyCheck).TotalSeconds -ge 60) {
                     $LastSpicetifyCheck = $now
                     Ensure-SpicetifyPatched
+                    Ensure-SpotifyHardwareAccelActive
                 }
             }
         }
 
         if ($Listener.Pending()) {
-            $client = $Listener.AcceptTcpClient()
-            try {
-                $stream = $client.GetStream()
-                $stream.ReadTimeout = 200
-                $buffer = New-Object byte[] 1024
-                if ($stream.DataAvailable) {
-                    [void]$stream.Read($buffer, 0, $buffer.Length)
+            while ($Listener.Pending()) {
+                $client = $Listener.AcceptTcpClient()
+                try {
+                    $stream = $client.GetStream()
+                    $stream.ReadTimeout = 200
+                    $buffer = New-Object byte[] 2048
+                    $reqText = ""
+                    try {
+                        $bytesRead = $stream.Read($buffer, 0, $buffer.Length)
+                        if ($bytesRead -gt 0) {
+                            $reqText = [System.Text.Encoding]::ASCII.GetString($buffer, 0, $bytesRead)
+                        }
+                    } catch {}
+
+                    $corsHeaders = "Access-Control-Allow-Origin: *`r`n" +
+                                   "Access-Control-Allow-Private-Network: true`r`n" +
+                                   "Access-Control-Allow-Methods: GET, OPTIONS`r`n" +
+                                   "Access-Control-Allow-Headers: *`r`n" +
+                                   "Cache-Control: no-store`r`n"
+
+                    if ($reqText.StartsWith("OPTIONS ")) {
+                        $header = "HTTP/1.1 204 No Content`r`n" +
+                                  $corsHeaders +
+                                  "Content-Length: 0`r`n" +
+                                  "Connection: close`r`n`r`n"
+                        $headerBytes = [System.Text.Encoding]::ASCII.GetBytes($header)
+                        $stream.Write($headerBytes, 0, $headerBytes.Length)
+                    } else {
+                        $json = if ($Cs2Active) { '{"cs2Running":true}' } else { '{"cs2Running":false}' }
+                        $bodyBytes = [System.Text.Encoding]::UTF8.GetBytes($json)
+                        $header = "HTTP/1.1 200 OK`r`n" +
+                                  "Content-Type: application/json`r`n" +
+                                  $corsHeaders +
+                                  "Content-Length: $($bodyBytes.Length)`r`n" +
+                                  "Connection: close`r`n`r`n"
+                        $headerBytes = [System.Text.Encoding]::ASCII.GetBytes($header)
+                        $stream.Write($headerBytes, 0, $headerBytes.Length)
+                        $stream.Write($bodyBytes, 0, $bodyBytes.Length)
+                    }
+                    $stream.Flush()
+                } catch {
+                } finally {
+                    $client.Close()
                 }
-
-                $json = if ($Cs2Active) { '{"cs2Running":true}' } else { '{"cs2Running":false}' }
-                $bodyBytes = [System.Text.Encoding]::UTF8.GetBytes($json)
-                $header = "HTTP/1.1 200 OK`r`n" +
-                          "Content-Type: application/json`r`n" +
-                          "Access-Control-Allow-Origin: *`r`n" +
-                          "Content-Length: $($bodyBytes.Length)`r`n" +
-                          "Connection: close`r`n`r`n"
-                $headerBytes = [System.Text.Encoding]::ASCII.GetBytes($header)
-
-                $stream.Write($headerBytes, 0, $headerBytes.Length)
-                $stream.Write($bodyBytes, 0, $bodyBytes.Length)
-                $stream.Flush()
-            } catch {
-            } finally {
-                $client.Close()
             }
         } else {
-            Start-Sleep -Milliseconds 120
+            Start-Sleep -Milliseconds 250
         }
     }
 } finally {
