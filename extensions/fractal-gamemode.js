@@ -211,6 +211,7 @@
         /* =====================================================================
            LIVE BACKGROUND MODE (SEAMLESS UNIFIED PANELS + CRISP TEXT CONTRAST)
            ===================================================================== */
+        html:has(body.agy-live-bg),
         body.agy-live-bg,
         body.agy-live-bg #main,
         body.agy-live-bg .Root,
@@ -891,8 +892,6 @@
             user-select: none;
             -webkit-app-region: no-drag !important;
             app-region: no-drag !important;
-            contain: strict;
-            transform: translateZ(0);
         }
         #agy-visualizer-overlay.bg-mode {
             display: flex !important;
@@ -918,8 +917,6 @@
             height: 100%;
             z-index: 0;
             pointer-events: none;
-            transform: translateZ(0);
-            will-change: transform;
         }
 
         /* Unified Bottom Stack in Fullscreen Mode */
@@ -1410,12 +1407,15 @@
     }
 
     function stepSmoothAudioAndPhase(dt) {
+        const safeDt = Number.isFinite(dt) ? Math.min(0.06, Math.max(0.005, dt)) : (1.0 / 30.0);
+        if (!Number.isFinite(STATE.smoothedDt)) STATE.smoothedDt = 1.0 / 30.0;
         // Low-pass filter frame delta so occasional OS timer jitter never causes stutters
-        STATE.smoothedDt += (dt - STATE.smoothedDt) * 0.2;
-        const smoothDt = STATE.smoothedDt;
+        STATE.smoothedDt += (safeDt - STATE.smoothedDt) * 0.2;
+        const smoothDt = Number.isFinite(STATE.smoothedDt) ? STATE.smoothedDt : (1.0 / 30.0);
 
         const isPlaying = Spicetify.Player.isPlaying && Spicetify.Player.isPlaying();
-        const progressSec = (Spicetify.Player.getProgress ? Spicetify.Player.getProgress() : 0) / 1000.0;
+        const rawProg = Spicetify.Player.getProgress ? Number(Spicetify.Player.getProgress()) : 0;
+        const progressSec = Number.isFinite(rawProg) ? Math.max(0, rawProg / 1000.0) : 0;
 
         if (!isPlaying) {
             STATE.rawBass = 0;
@@ -1445,7 +1445,8 @@
                     if (progressSec < s.start) high = mid - 1;
                     else if (progressSec > s.start + s.duration) low = mid + 1;
                     else {
-                        const loudNorm = Math.min(1.0, Math.max(0.0, (s.loudness_max + 35) / 35));
+                        const loudVal = Number.isFinite(s.loudness_max) ? s.loudness_max : -10;
+                        const loudNorm = Math.min(1.0, Math.max(0.0, (loudVal + 35) / 35));
                         const pitches = s.pitches || [0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5];
                         segBass = Math.max(beatEnv * 0.7, ((pitches[0] + pitches[1] + pitches[2]) / 3) * loudNorm);
                         segMid = ((pitches[3] + pitches[4] + pitches[5] + pitches[6]) / 4) * loudNorm;
@@ -1455,22 +1456,30 @@
                 }
             }
 
-            STATE.rawBass = segBass;
-            STATE.rawMid = segMid;
-            STATE.rawHigh = segHigh;
-            STATE.rawBeat = beatEnv;
+            STATE.rawBass = Number.isFinite(segBass) ? segBass : 0;
+            STATE.rawMid = Number.isFinite(segMid) ? segMid : 0.35;
+            STATE.rawHigh = Number.isFinite(segHigh) ? segHigh : 0.25;
+            STATE.rawBeat = Number.isFinite(beatEnv) ? beatEnv : 0;
         } else {
-            const bps = (STATE.tempo || 120) / 60.0;
+            const bps = (Number.isFinite(STATE.tempo) && STATE.tempo > 0 ? STATE.tempo : 120) / 60.0;
             const wave = 0.5 - 0.5 * Math.cos(progressSec * bps * Math.PI * 2.0);
-            const smoothKick = Math.pow(wave, 1.8);
+            const smoothKick = Math.pow(Math.max(0, wave), 1.8);
             STATE.rawBass = smoothKick * 0.75;
             STATE.rawMid = 0.4 + 0.25 * Math.sin(progressSec * 1.8);
             STATE.rawHigh = 0.35 + 0.2 * Math.cos(progressSec * 3.1);
             STATE.rawBeat = smoothKick;
         }
 
-        const smooth = Math.min(0.985, Math.max(0.15, CFG.smoothness));
+        const smooth = Math.min(0.985, Math.max(0.15, Number.isFinite(CFG.smoothness) ? CFG.smoothness : 0.94));
         const alpha = 1.0 - Math.pow(smooth, smoothDt * 60.0 * 0.25);
+
+        if (!Number.isFinite(STATE.bass)) STATE.bass = 0;
+        if (!Number.isFinite(STATE.mid)) STATE.mid = 0.12;
+        if (!Number.isFinite(STATE.high)) STATE.high = 0.08;
+        if (!Number.isFinite(STATE.beatPulse)) STATE.beatPulse = 0;
+        if (!Number.isFinite(STATE.phaseTime)) STATE.phaseTime = 0;
+        if (!Number.isFinite(STATE.warpPhase)) STATE.warpPhase = 0;
+        if (!Number.isFinite(STATE.rotPhase)) STATE.rotPhase = 0;
 
         STATE.bass += (STATE.rawBass - STATE.bass) * alpha;
         STATE.mid  += (STATE.rawMid  - STATE.mid)  * alpha;
@@ -1480,15 +1489,24 @@
         const colAlpha = Math.min(1.0, smoothDt * 1.8);
         for (let c = 0; c < 3; c++) {
             for (let k = 0; k < 3; k++) {
+                if (!Number.isFinite(STATE.currentColors[c][k])) STATE.currentColors[c][k] = STATE.targetColors[c][k];
                 STATE.currentColors[c][k] += (STATE.targetColors[c][k] - STATE.currentColors[c][k]) * colAlpha;
             }
         }
 
-        const baseSpeed = CFG.flowSpeed;
-        const react = CFG.beatReactivity;
+        const baseSpeed = Number.isFinite(CFG.flowSpeed) ? CFG.flowSpeed : 0.55;
+        const react = Number.isFinite(CFG.beatReactivity) ? CFG.beatReactivity : 0.55;
         STATE.phaseTime += smoothDt * baseSpeed * (1.0 + STATE.mid * 0.35 * react);
         STATE.warpPhase += smoothDt * baseSpeed * (1.0 + STATE.bass * 0.65 * react);
         STATE.rotPhase  += smoothDt * baseSpeed * 0.20 * (1.0 + STATE.beatPulse * 0.25 * react);
+
+        if (!Number.isFinite(STATE.bass)) STATE.bass = 0;
+        if (!Number.isFinite(STATE.mid)) STATE.mid = 0.12;
+        if (!Number.isFinite(STATE.high)) STATE.high = 0.08;
+        if (!Number.isFinite(STATE.beatPulse)) STATE.beatPulse = 0;
+        if (!Number.isFinite(STATE.phaseTime)) STATE.phaseTime = 0;
+        if (!Number.isFinite(STATE.warpPhase)) STATE.warpPhase = 0;
+        if (!Number.isFinite(STATE.rotPhase)) STATE.rotPhase = 0;
 
         if (STATE.fullscreenOpen) {
             const coverEl = document.getElementById("agy-track-cover");
@@ -1512,8 +1530,156 @@
     // WEBGL SHADER ENGINE (0: AURORA WAVES, 1: LIQUID GRADIENT, 2: LIGHTSPEED STARS)
     // =========================================================================
     let gl = null;
+    let ctx2d = null;
     let program = null;
     let uniforms = {};
+    let rendererKind = "none";
+    let diagSent = false;
+    let framesDrawn = 0;
+    let lastGlDiag = {};
+    const boundCanvasEvents = new WeakSet();
+
+    function rgbCss(c, a) {
+        const r = Math.max(0, Math.min(255, Math.round((c?.[0] || 0) * 255)));
+        const g = Math.max(0, Math.min(255, Math.round((c?.[1] || 0) * 255)));
+        const b = Math.max(0, Math.min(255, Math.round((c?.[2] || 0) * 255)));
+        return a === undefined ? `rgb(${r},${g},${b})` : `rgba(${r},${g},${b},${a})`;
+    }
+
+    function bindCanvasContextEvents(canvas) {
+        if (boundCanvasEvents.has(canvas)) return;
+        boundCanvasEvents.add(canvas);
+        canvas.addEventListener("webglcontextlost", (e) => {
+            e.preventDefault();
+            gl = null;
+            program = null;
+            rendererKind = "lost";
+        });
+        canvas.addEventListener("webglcontextrestored", () => {
+            gl = null;
+            program = null;
+            rendererKind = "none";
+            if (isAnyVisualActive() && !STATE.rafId && !STATE.timerId) {
+                STATE.lastDrawTime = 0;
+                STATE.lastStepTime = performance.now();
+                STATE.rafId = requestAnimationFrame(renderLoop);
+            }
+        });
+    }
+
+    function switchTo2DFallback(oldCanvas) {
+        gl = null;
+        program = null;
+        let targetCanvas = oldCanvas;
+        if (oldCanvas && oldCanvas.parentElement) {
+            const fresh = document.createElement("canvas");
+            fresh.id = "agy-webgl-canvas";
+            oldCanvas.parentElement.replaceChild(fresh, oldCanvas);
+            targetCanvas = fresh;
+        }
+        ctx2d = targetCanvas ? targetCanvas.getContext("2d", { alpha: false }) : null;
+        rendererKind = ctx2d ? "2d-fallback" : "failed";
+        return !!ctx2d;
+    }
+
+    function sendDiagOnce(canvas, centerPixel, glErr) {
+        if (diagSent) return;
+        diagSent = true;
+        try {
+            const overlay = document.getElementById("agy-visualizer-overlay");
+            const mainEl = document.getElementById("main");
+            const topEl = document.querySelector(".Root__top-container");
+            const rect = canvas ? canvas.getBoundingClientRect() : { x: 0, y: 0, width: 0, height: 0 };
+            const payload = {
+                rendererKind,
+                lastGlDiag,
+                isContextLost: !!(gl && gl.isContextLost && gl.isContextLost()),
+                canvasW: canvas ? canvas.width : 0,
+                canvasH: canvas ? canvas.height : 0,
+                rect: { x: Math.round(rect.x), y: Math.round(rect.y), w: Math.round(rect.width), h: Math.round(rect.height) },
+                overlayDisplay: overlay ? window.getComputedStyle(overlay).display : "missing",
+                overlayZ: overlay ? window.getComputedStyle(overlay).zIndex : "missing",
+                mainBg: mainEl ? window.getComputedStyle(mainEl).backgroundColor : "missing",
+                topBg: topEl ? window.getComputedStyle(topEl).backgroundColor : "missing",
+                shaderMode: STATE.shaderMode,
+                liveBgOpen: STATE.liveBgOpen,
+                gameMode: STATE.gameMode,
+                phaseTime: Number(STATE.phaseTime.toFixed(3)),
+                colors: STATE.currentColors[0].map((v) => Number(v.toFixed(3))),
+                centerPixel,
+                glErr,
+                framesDrawn
+            };
+            fetch("http://127.0.0.1:29876/diag", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(payload)
+            }).catch(() => {});
+        } catch (_) {}
+    }
+
+    function render2DFallback(ctx, w, h) {
+        const c1 = STATE.currentColors[0];
+        const c2 = STATE.currentColors[1];
+        const c3 = STATE.currentColors[2];
+        const t = STATE.phaseTime;
+        const glow = Math.max(0.4, Math.min(1.7, CFG.glowIntensity || 1.0));
+        const bgMul = STATE.fullscreenOpen ? 0.92 : 0.72;
+
+        ctx.globalCompositeOperation = "source-over";
+        ctx.fillStyle = "#04060f";
+        ctx.fillRect(0, 0, w, h);
+
+        ctx.globalCompositeOperation = "lighter";
+
+        if (STATE.shaderMode === 2) {
+            const cx = w * 0.5 + Math.sin(t * 0.3) * w * 0.04;
+            const cy = h * 0.5 + Math.cos(t * 0.23) * h * 0.04;
+            const g0 = ctx.createRadialGradient(cx, cy, 4, cx, cy, Math.max(w, h) * 0.65);
+            g0.addColorStop(0, rgbCss(c1, 0.26 * bgMul));
+            g0.addColorStop(0.45, rgbCss(c3, 0.14 * bgMul));
+            g0.addColorStop(1, "rgba(0,0,0,0)");
+            ctx.fillStyle = g0;
+            ctx.fillRect(0, 0, w, h);
+
+            const stars = 95;
+            const maxR = Math.hypot(w, h) * 0.62;
+            const spd = STATE.warpPhase * 0.55;
+            ctx.lineCap = "round";
+            for (let i = 0; i < stars; i++) {
+                const seed = (i * 1.6180339) % 1;
+                const ang = i * 2.399963 + Math.sin(seed * 20.0) * 0.25;
+                const z = (seed + spd) % 1;
+                const rHead = Math.pow(z, 2.2) * maxR;
+                const rTail = Math.pow(Math.max(0, z - 0.16 - STATE.beatPulse * 0.08), 2.2) * maxR;
+                const dx = Math.cos(ang), dy = Math.sin(ang);
+                ctx.strokeStyle = rgbCss(i % 3 === 0 ? c1 : (i % 3 === 1 ? c2 : c3), (0.35 + 0.55 * z) * glow * bgMul);
+                ctx.lineWidth = 0.9 + z * 2.6;
+                ctx.beginPath();
+                ctx.moveTo(cx + dx * rTail, cy + dy * rTail);
+                ctx.lineTo(cx + dx * rHead, cy + dy * rHead);
+                ctx.stroke();
+            }
+        } else {
+            const blobs = [
+                { c: c1, x: 0.28 + 0.22 * Math.sin(t * 0.55), y: 0.36 + 0.20 * Math.cos(t * 0.42), r: 0.65 },
+                { c: c2, x: 0.72 + 0.20 * Math.cos(t * 0.48), y: 0.48 + 0.24 * Math.sin(t * 0.36), r: 0.68 },
+                { c: c3, x: 0.50 + 0.26 * Math.sin(t * 0.32 + 1.8), y: 0.72 + 0.16 * Math.cos(t * 0.52), r: 0.62 }
+            ];
+            for (const b of blobs) {
+                const bx = w * b.x;
+                const by = h * b.y;
+                const br = Math.max(w, h) * b.r * (0.95 + STATE.bass * 0.12 * CFG.zoomPulse);
+                const g = ctx.createRadialGradient(bx, by, 4, bx, by, br);
+                g.addColorStop(0, rgbCss(b.c, Math.min(0.85, 0.52 * glow * bgMul)));
+                g.addColorStop(0.55, rgbCss(b.c, Math.min(0.55, 0.24 * glow * bgMul)));
+                g.addColorStop(1, "rgba(0,0,0,0)");
+                ctx.fillStyle = g;
+                ctx.fillRect(0, 0, w, h);
+            }
+        }
+        ctx.globalCompositeOperation = "source-over";
+    }
 
     const VERTEX_SHADER = `
         attribute vec2 a_pos;
@@ -1701,33 +1867,87 @@
     `;
 
     function initWebGL(canvas) {
-        gl = canvas.getContext("webgl", {
-            alpha: false,
+        bindCanvasContextEvents(canvas);
+        ctx2d = null;
+        gl = null;
+        program = null;
+
+        const baseOpts = {
+            alpha: true,
+            premultipliedAlpha: true,
             antialias: false,
             depth: false,
             stencil: false,
-            preserveDrawingBuffer: false,
-            powerPreference: IS_MACOS ? "low-power" : "high-performance"
-        });
-        if (!gl) return false;
+            preserveDrawingBuffer: true
+        };
+        const candidates = [
+            ["webgl", Object.assign({}, baseOpts, { powerPreference: IS_MACOS ? "low-power" : "default" })],
+            ["webgl2", baseOpts],
+            ["webgl", undefined]
+        ];
+        let pickedType = "";
+        for (const [type, opts] of candidates) {
+            try {
+                const c = opts ? canvas.getContext(type, opts) : canvas.getContext(type);
+                if (c) {
+                    gl = c;
+                    pickedType = type;
+                    break;
+                }
+            } catch (_) {}
+        }
+        if (!gl) {
+            lastGlDiag = { renderer: "none", vsOk: false, fsOk: false, linkOk: false, err: "getContext returned null" };
+            return switchTo2DFallback(canvas);
+        }
 
         const createShader = (type, src) => {
             const s = gl.createShader(type);
+            if (!s) return { shader: null, ok: false, err: "createShader null" };
             gl.shaderSource(s, src);
             gl.compileShader(s);
-            if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
-                console.error("[AGY Shader Error]", gl.getShaderInfoLog(s));
-                return null;
-            }
-            return s;
+            const ok = !!gl.getShaderParameter(s, gl.COMPILE_STATUS);
+            const err = ok ? "" : String(gl.getShaderInfoLog(s) || "compile error");
+            if (!ok) console.error("[AGY Shader Error]", err);
+            return { shader: ok ? s : null, ok, err };
         };
 
-        const vs = createShader(gl.VERTEX_SHADER, VERTEX_SHADER);
-        const fs = createShader(gl.FRAGMENT_SHADER, FRAGMENT_SHADER);
-        program = gl.createProgram();
-        gl.attachShader(program, vs);
-        gl.attachShader(program, fs);
-        gl.linkProgram(program);
+        const vsRes = createShader(gl.VERTEX_SHADER, VERTEX_SHADER);
+        const fsRes = createShader(gl.FRAGMENT_SHADER, FRAGMENT_SHADER);
+        let linkOk = false;
+        let errMsg = [vsRes.err, fsRes.err].filter(Boolean).join(" | ");
+
+        if (vsRes.shader && fsRes.shader) {
+            program = gl.createProgram();
+            gl.attachShader(program, vsRes.shader);
+            gl.attachShader(program, fsRes.shader);
+            gl.linkProgram(program);
+            linkOk = !!gl.getProgramParameter(program, gl.LINK_STATUS);
+            if (!linkOk) {
+                errMsg = String(gl.getProgramInfoLog(program) || "link error");
+                console.error("[AGY Link Error]", errMsg);
+            }
+        }
+
+        let gpuRenderer = "";
+        try {
+            const dbg = gl.getExtension("WEBGL_debug_renderer_info");
+            gpuRenderer = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL)) : String(gl.getParameter(gl.RENDERER));
+        } catch (_) {}
+
+        lastGlDiag = {
+            ctxType: pickedType,
+            renderer: gpuRenderer,
+            vsOk: vsRes.ok,
+            fsOk: fsRes.ok,
+            linkOk,
+            err: errMsg
+        };
+
+        if (!linkOk) {
+            return switchTo2DFallback(canvas);
+        }
+
         gl.useProgram(program);
 
         const buf = gl.createBuffer();
@@ -1756,6 +1976,7 @@
             col2: gl.getUniformLocation(program, "u_col2"),
             col3: gl.getUniformLocation(program, "u_col3")
         };
+        rendererKind = pickedType || "webgl";
         return true;
     }
 
@@ -1818,7 +2039,10 @@
 
         const canvas = document.getElementById("agy-webgl-canvas");
         if (!canvas) return;
-        if (!gl && !initWebGL(canvas)) return;
+        if (!gl && !ctx2d && !initWebGL(canvas)) {
+            sendDiagOnce(canvas, [0, 0, 0, 0], -1);
+            return;
+        }
 
         // Read window.innerWidth/Height (fixed inset:0) so we NEVER force a DOM layout reflow on React hover updates!
         const baseScale = STATE.shaderMode === 2 ? (STATE.fullscreenOpen ? 0.85 : 0.55) : (STATE.fullscreenOpen ? 0.72 : 0.36);
@@ -1827,29 +2051,61 @@
         if (canvas.width !== w || canvas.height !== h) {
             canvas.width = w;
             canvas.height = h;
-            gl.viewport(0, 0, w, h);
+            if (gl) gl.viewport(0, 0, w, h);
         }
 
         stepSmoothAudioAndPhase(stepDt);
 
-        gl.uniform2f(uniforms.res, w, h);
-        gl.uniform1f(uniforms.phase, STATE.phaseTime);
-        gl.uniform1f(uniforms.warpPhase, STATE.warpPhase);
-        gl.uniform1f(uniforms.rotPhase, STATE.rotPhase);
-        gl.uniform1f(uniforms.bass, STATE.bass);
-        gl.uniform1f(uniforms.mid, STATE.mid);
-        gl.uniform1f(uniforms.high, STATE.high);
-        gl.uniform1f(uniforms.beat, STATE.beatPulse);
-        gl.uniform1f(uniforms.zoomPulse, CFG.zoomPulse);
-        gl.uniform1f(uniforms.react, CFG.beatReactivity);
-        gl.uniform1f(uniforms.glow, CFG.glowIntensity);
-        gl.uniform1f(uniforms.isBg, STATE.fullscreenOpen ? 0.0 : 1.0);
-        gl.uniform1i(uniforms.mode, STATE.shaderMode);
-        gl.uniform3fv(uniforms.col1, STATE.currentColors[0]);
-        gl.uniform3fv(uniforms.col2, STATE.currentColors[1]);
-        gl.uniform3fv(uniforms.col3, STATE.currentColors[2]);
+        if (gl) {
+            gl.viewport(0, 0, w, h);
+            gl.uniform2f(uniforms.res, w, h);
+            gl.uniform1f(uniforms.phase, STATE.phaseTime);
+            gl.uniform1f(uniforms.warpPhase, STATE.warpPhase);
+            gl.uniform1f(uniforms.rotPhase, STATE.rotPhase);
+            gl.uniform1f(uniforms.bass, STATE.bass);
+            gl.uniform1f(uniforms.mid, STATE.mid);
+            gl.uniform1f(uniforms.high, STATE.high);
+            gl.uniform1f(uniforms.beat, STATE.beatPulse);
+            gl.uniform1f(uniforms.zoomPulse, CFG.zoomPulse);
+            gl.uniform1f(uniforms.react, CFG.beatReactivity);
+            gl.uniform1f(uniforms.glow, CFG.glowIntensity);
+            gl.uniform1f(uniforms.isBg, STATE.fullscreenOpen ? 0.0 : 1.0);
+            gl.uniform1i(uniforms.mode, STATE.shaderMode);
+            gl.uniform3fv(uniforms.col1, STATE.currentColors[0]);
+            gl.uniform3fv(uniforms.col2, STATE.currentColors[1]);
+            gl.uniform3fv(uniforms.col3, STATE.currentColors[2]);
+            gl.drawArrays(gl.TRIANGLES, 0, 6);
+        } else if (ctx2d) {
+            render2DFallback(ctx2d, w, h);
+        }
 
-        gl.drawArrays(gl.TRIANGLES, 0, 6);
+        framesDrawn++;
+        if (!diagSent && framesDrawn === 10) {
+            let centerPixel = [0, 0, 0, 0];
+            let glErr = 0;
+            try {
+                if (gl) {
+                    const px = new Uint8Array(4);
+                    gl.readPixels(Math.floor(w / 2), Math.floor(h / 2), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+                    centerPixel = [px[0], px[1], px[2], px[3]];
+                    glErr = gl.getError();
+                } else if (ctx2d) {
+                    const img = ctx2d.getImageData(Math.floor(w / 2), Math.floor(h / 2), 1, 1).data;
+                    centerPixel = [img[0], img[1], img[2], img[3]];
+                }
+            } catch (_) {}
+            sendDiagOnce(canvas, centerPixel, glErr);
+            if (gl && (centerPixel[0] + centerPixel[1] + centerPixel[2] === 0) && glErr !== 0) {
+                if (switchTo2DFallback(canvas)) {
+                    const c2 = document.getElementById("agy-webgl-canvas");
+                    if (c2 && ctx2d) {
+                        c2.width = w;
+                        c2.height = h;
+                        render2DFallback(ctx2d, w, h);
+                    }
+                }
+            }
+        }
         scheduleNextFrame(targetFps);
     }
 

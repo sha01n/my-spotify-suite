@@ -32,6 +32,7 @@ $LastCheck = [DateTime]::MinValue
 $LastTrim = [DateTime]::MinValue
 $LastSpicetifyCheck = [DateTime]::MinValue
 $LastWarpRecovery = [DateTime]::MinValue
+$LastDiagJson = '{}'
 $Cs2Active = $false
 
 $TargetBgProcesses = @("Spotify", "steamwebhelper", "Discord", "iCUE")
@@ -242,18 +243,44 @@ try {
                 try {
                     $stream = $client.GetStream()
                     $stream.ReadTimeout = 200
-                    $buffer = New-Object byte[] 2048
+                    $buffer = New-Object byte[] 8192
+                    $reqBytes = New-Object System.Collections.Generic.List[byte]
                     $reqText = ""
                     try {
                         $bytesRead = $stream.Read($buffer, 0, $buffer.Length)
                         if ($bytesRead -gt 0) {
-                            $reqText = [System.Text.Encoding]::ASCII.GetString($buffer, 0, $bytesRead)
+                            for ($i = 0; $i -lt $bytesRead; $i++) { [void]$reqBytes.Add($buffer[$i]) }
+                            $reqText = [System.Text.Encoding]::UTF8.GetString($reqBytes.ToArray())
+                            if ($reqText.StartsWith("POST /diag")) {
+                                $sepIdx = $reqText.IndexOf("`r`n`r`n")
+                                $expectedLen = 0
+                                if ($reqText -match '(?im)^Content-Length:\s*(\d+)') {
+                                    $expectedLen = [int]$matches[1]
+                                }
+                                $deadline = [DateTime]::UtcNow.AddMilliseconds(250)
+                                while ([DateTime]::UtcNow -lt $deadline) {
+                                    $headerEndBytes = if ($sepIdx -ge 0) { [System.Text.Encoding]::UTF8.GetByteCount($reqText.Substring(0, $sepIdx + 4)) } else { 0 }
+                                    if ($sepIdx -ge 0 -and $expectedLen -gt 0 -and ($reqBytes.Count - $headerEndBytes) -ge $expectedLen) {
+                                        break
+                                    }
+                                    if ($stream.DataAvailable) {
+                                        $more = $stream.Read($buffer, 0, $buffer.Length)
+                                        if ($more -gt 0) {
+                                            for ($i = 0; $i -lt $more; $i++) { [void]$reqBytes.Add($buffer[$i]) }
+                                            $reqText = [System.Text.Encoding]::UTF8.GetString($reqBytes.ToArray())
+                                            $sepIdx = $reqText.IndexOf("`r`n`r`n")
+                                        }
+                                    } else {
+                                        Start-Sleep -Milliseconds 15
+                                    }
+                                }
+                            }
                         }
                     } catch {}
 
                     $corsHeaders = "Access-Control-Allow-Origin: *`r`n" +
                                    "Access-Control-Allow-Private-Network: true`r`n" +
-                                   "Access-Control-Allow-Methods: GET, OPTIONS`r`n" +
+                                   "Access-Control-Allow-Methods: GET, POST, OPTIONS`r`n" +
                                    "Access-Control-Allow-Headers: *`r`n" +
                                    "Cache-Control: no-store`r`n"
 
@@ -264,6 +291,33 @@ try {
                                   "Connection: close`r`n`r`n"
                         $headerBytes = [System.Text.Encoding]::ASCII.GetBytes($header)
                         $stream.Write($headerBytes, 0, $headerBytes.Length)
+                    } elseif ($reqText.StartsWith("POST /diag")) {
+                        $sepIdx = $reqText.IndexOf("`r`n`r`n")
+                        if ($sepIdx -ge 0) {
+                            $bodyPart = $reqText.Substring($sepIdx + 4).Trim()
+                            if ($bodyPart.Length -gt 0) {
+                                $LastDiagJson = $bodyPart
+                            }
+                        }
+                        $bodyBytes = [System.Text.Encoding]::UTF8.GetBytes('{"ok":true}')
+                        $header = "HTTP/1.1 200 OK`r`n" +
+                                  "Content-Type: application/json`r`n" +
+                                  $corsHeaders +
+                                  "Content-Length: $($bodyBytes.Length)`r`n" +
+                                  "Connection: close`r`n`r`n"
+                        $headerBytes = [System.Text.Encoding]::ASCII.GetBytes($header)
+                        $stream.Write($headerBytes, 0, $headerBytes.Length)
+                        $stream.Write($bodyBytes, 0, $bodyBytes.Length)
+                    } elseif ($reqText.StartsWith("GET /diag")) {
+                        $bodyBytes = [System.Text.Encoding]::UTF8.GetBytes($LastDiagJson)
+                        $header = "HTTP/1.1 200 OK`r`n" +
+                                  "Content-Type: application/json`r`n" +
+                                  $corsHeaders +
+                                  "Content-Length: $($bodyBytes.Length)`r`n" +
+                                  "Connection: close`r`n`r`n"
+                        $headerBytes = [System.Text.Encoding]::ASCII.GetBytes($header)
+                        $stream.Write($headerBytes, 0, $headerBytes.Length)
+                        $stream.Write($bodyBytes, 0, $bodyBytes.Length)
                     } else {
                         $json = if ($Cs2Active) { '{"cs2Running":true}' } else { '{"cs2Running":false}' }
                         $bodyBytes = [System.Text.Encoding]::UTF8.GetBytes($json)
