@@ -28,19 +28,98 @@ public class MemoryTrimmer {
 public static class WasapiBeatAnalyzer {
     private static readonly Guid IID_IAudioClient = new Guid("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2");
     private static readonly Guid IID_IAudioCaptureClient = new Guid("C8ADBD64-E71E-48a0-A4DE-185C395CD317");
+    private const string VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK = "VAD\\Process_Loopback";
+    private const int AUDCLNT_ACTIVATION_TYPE_PROCESS_LOOPBACK = 1;
+    private const int PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE = 0;
+    private const ushort VT_BLOB = 65;
+    private const uint TH32CS_SNAPPROCESS = 0x00000002;
 
-    [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]
-    private class MMDeviceEnumerator {}
-
-    [Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IMMDeviceEnumerator {
-        [PreserveSig] int EnumAudioEndpoints(int dataFlow, int dwStateMask, out IntPtr ppDevices);
-        [PreserveSig] int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice ppDevice);
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct PROCESSENTRY32W {
+        public uint dwSize;
+        public uint cntUsage;
+        public uint th32ProcessID;
+        public IntPtr th32DefaultHeapID;
+        public uint th32ModuleID;
+        public uint cntThreads;
+        public uint th32ParentProcessID;
+        public int pcPriClassBase;
+        public uint dwFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+        public string szExeFile;
     }
 
-    [Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IMMDevice {
-        [PreserveSig] int Activate(ref Guid iid, int dwClsCtx, IntPtr pActivationParams, [MarshalAs(UnmanagedType.IUnknown)] out object ppInterface);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr CreateToolhelp32Snapshot(uint dwFlags, uint th32ProcessID);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool Process32FirstW(IntPtr hSnapshot, ref PROCESSENTRY32W lppe);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool Process32NextW(IntPtr hSnapshot, ref PROCESSENTRY32W lppe);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(IntPtr hObject);
+
+    [ComImport, Guid("94EA2B94-E9CC-49E0-C0FF-EE64CA8F5B90"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IAgileObject {}
+
+    [ComImport, Guid("72A22D78-CDE4-431D-B8CC-843A71199B6D"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IActivateAudioInterfaceAsyncOperation {
+        [PreserveSig] int GetActivateResult(out int activateResult, [MarshalAs(UnmanagedType.IUnknown)] out object activatedInterface);
+    }
+
+    [ComImport, Guid("41D949AB-9862-444A-80F6-C261334DA5EB"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IActivateAudioInterfaceCompletionHandler {
+        [PreserveSig] int ActivateCompleted(IActivateAudioInterfaceAsyncOperation activateOperation);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct AUDIOCLIENT_ACTIVATION_PARAMS {
+        public int ActivationType;
+        public uint TargetProcessId;
+        public int ProcessLoopbackMode;
+    }
+
+    [StructLayout(LayoutKind.Explicit, Size = 24)]
+    private struct PROPVARIANT_BLOB {
+        [FieldOffset(0)] public ushort vt;
+        [FieldOffset(2)] public ushort wReserved1;
+        [FieldOffset(4)] public ushort wReserved2;
+        [FieldOffset(6)] public ushort wReserved3;
+        [FieldOffset(8)] public uint cbSize;
+        [FieldOffset(16)] public IntPtr pBlobData;
+    }
+
+    [DllImport("mmdevapi.dll", ExactSpelling = true, PreserveSig = true)]
+    private static extern int ActivateAudioInterfaceAsync(
+        [MarshalAs(UnmanagedType.LPWStr)] string deviceInterfacePath,
+        [MarshalAs(UnmanagedType.LPStruct)] Guid riid,
+        IntPtr activationParams,
+        IActivateAudioInterfaceCompletionHandler completionHandler,
+        out IActivateAudioInterfaceAsyncOperation activationOperation);
+
+    private class ProcessLoopbackHandler : IActivateAudioInterfaceCompletionHandler, IAgileObject {
+        public readonly ManualResetEvent Done = new ManualResetEvent(false);
+        public int ActivateHr = unchecked((int)0x80004005);
+        public object ActivatedObj = null;
+
+        public int ActivateCompleted(IActivateAudioInterfaceAsyncOperation activateOperation) {
+            try {
+                if (activateOperation != null) {
+                    int hr;
+                    object obj;
+                    int callHr = activateOperation.GetActivateResult(out hr, out obj);
+                    ActivateHr = (callHr != 0) ? callHr : hr;
+                    ActivatedObj = obj;
+                }
+            } catch (Exception ex) {
+                ActivateHr = Marshal.GetHRForException(ex);
+            } finally {
+                try { Done.Set(); } catch {}
+            }
+            return 0;
+        }
     }
 
     [Guid("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -81,7 +160,6 @@ public static class WasapiBeatAnalyzer {
     private const int AUDCLNT_STREAMFLAGS_LOOPBACK = 0x00020000;
     private const uint AUDCLNT_BUFFERFLAGS_SILENT = 0x2;
     private const int AUDCLNT_E_DEVICE_INVALIDATED = unchecked((int)0x88890004);
-    private const int CLSCTX_ALL = 23;
 
     private static volatile bool _running = false;
     private static volatile bool _live = false;
@@ -94,7 +172,96 @@ public static class WasapiBeatAnalyzer {
     private static float _mid = 0f;
     private static float _high = 0f;
     private static float _beat = 0f;
+    private static uint _targetPid = 0;
+    private static string _mode = "idle";
     private static string _lastError = "";
+
+    private static uint FindRootSpotifyPid() {
+        List<uint[]> entries = new List<uint[]>();
+        HashSet<uint> allPids = new HashSet<uint>();
+        IntPtr hSnap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (hSnap == IntPtr.Zero || hSnap == new IntPtr(-1)) return 0;
+        try {
+            PROCESSENTRY32W pe = new PROCESSENTRY32W();
+            pe.dwSize = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32W));
+            if (Process32FirstW(hSnap, ref pe)) {
+                do {
+                    if (string.Equals(pe.szExeFile, "Spotify.exe", StringComparison.OrdinalIgnoreCase)) {
+                        entries.Add(new uint[] { pe.th32ProcessID, pe.th32ParentProcessID });
+                        allPids.Add(pe.th32ProcessID);
+                    }
+                    pe.dwSize = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32W));
+                } while (Process32NextW(hSnap, ref pe));
+            }
+        } finally {
+            CloseHandle(hSnap);
+        }
+
+        if (entries.Count == 0) return 0;
+        List<uint> roots = new List<uint>();
+        for (int i = 0; i < entries.Count; i++) {
+            if (!allPids.Contains(entries[i][1])) {
+                roots.Add(entries[i][0]);
+            }
+        }
+        if (roots.Count == 0) return entries[0][0];
+        if (roots.Count == 1) return roots[0];
+        for (int i = 0; i < roots.Count; i++) {
+            try {
+                Process p = Process.GetProcessById((int)roots[i]);
+                if (p.MainWindowHandle != IntPtr.Zero) return roots[i];
+            } catch {}
+        }
+        return roots[0];
+    }
+
+    private static int ActivateProcessLoopbackClient(uint targetPid, out IAudioClient client) {
+        client = null;
+        IntPtr pParams = IntPtr.Zero;
+        IntPtr pPropVar = IntPtr.Zero;
+        IActivateAudioInterfaceAsyncOperation op = null;
+        ProcessLoopbackHandler handler = new ProcessLoopbackHandler();
+        try {
+            AUDIOCLIENT_ACTIVATION_PARAMS actParams = new AUDIOCLIENT_ACTIVATION_PARAMS();
+            actParams.ActivationType = AUDCLNT_ACTIVATION_TYPE_PROCESS_LOOPBACK;
+            actParams.TargetProcessId = targetPid;
+            actParams.ProcessLoopbackMode = PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE;
+
+            int paramsSize = Marshal.SizeOf(typeof(AUDIOCLIENT_ACTIVATION_PARAMS));
+            pParams = Marshal.AllocHGlobal(paramsSize);
+            Marshal.StructureToPtr(actParams, pParams, false);
+
+            PROPVARIANT_BLOB pv = new PROPVARIANT_BLOB();
+            pv.vt = VT_BLOB;
+            pv.wReserved1 = 0;
+            pv.wReserved2 = 0;
+            pv.wReserved3 = 0;
+            pv.cbSize = (uint)paramsSize;
+            pv.pBlobData = pParams;
+
+            int pvSize = Marshal.SizeOf(typeof(PROPVARIANT_BLOB));
+            pPropVar = Marshal.AllocHGlobal(pvSize);
+            Marshal.StructureToPtr(pv, pPropVar, false);
+
+            int hr = ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, IID_IAudioClient, pPropVar, handler, out op);
+            if (hr != 0) return hr;
+            if (!handler.Done.WaitOne(2000)) return unchecked((int)0x800705B4);
+            if (handler.ActivateHr != 0) return handler.ActivateHr;
+            if (handler.ActivatedObj == null) return unchecked((int)0x80004005);
+            client = (IAudioClient)handler.ActivatedObj;
+            return 0;
+        } finally {
+            if (op != null) { try { Marshal.ReleaseComObject(op); } catch {} }
+            try { handler.Done.Dispose(); } catch {}
+            if (pPropVar != IntPtr.Zero) { try { Marshal.FreeHGlobal(pPropVar); } catch {} }
+            if (pParams != IntPtr.Zero) { try { Marshal.FreeHGlobal(pParams); } catch {} }
+        }
+    }
+
+    private static string JsonEscape(string s) {
+        if (string.IsNullOrEmpty(s)) return "";
+        return s.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", " ").Replace("\n", " ");
+    }
 
     public static void StartWorker() {
         if (_running) return;
@@ -153,11 +320,16 @@ public static class WasapiBeatAnalyzer {
         TouchQuery();
         float b, m, h, bt;
         bool lv;
-        GetSnapshot(out b, out m, out h, out bt, out lv);
+        uint pid;
+        string mode, err;
+        lock (_lock) {
+            b = _bass; m = _mid; h = _high; bt = _beat; lv = _live;
+            pid = _targetPid; mode = _mode; err = _lastError;
+        }
         CultureInfo inv = CultureInfo.InvariantCulture;
         return string.Format(inv,
-            "{{\"live\":{0},\"bass\":{1:0.000},\"mid\":{2:0.000},\"high\":{3:0.000},\"beat\":{4:0.000}}}",
-            lv ? "true" : "false", b, m, h, bt);
+            "{{\"live\":{0},\"mode\":\"{1}\",\"targetPid\":{2},\"error\":\"{3}\",\"bass\":{4:0.000},\"mid\":{5:0.000},\"high\":{6:0.000},\"beat\":{7:0.000}}}",
+            lv ? "true" : "false", JsonEscape(mode), pid, JsonEscape(err), b, m, h, bt);
     }
 
     public static string GetLastError() {
@@ -177,80 +349,90 @@ public static class WasapiBeatAnalyzer {
     private static void CaptureLoop() {
         while (_running) {
             if (!ShouldCapture()) {
+                lock (_lock) { _mode = "idle"; _targetPid = 0; }
                 SetZero();
                 Thread.Sleep(150);
                 continue;
             }
 
-            IMMDeviceEnumerator enumerator = null;
-            IMMDevice device = null;
             IAudioClient audioClient = null;
             IAudioCaptureClient captureClient = null;
             IntPtr pwfx = IntPtr.Zero;
 
             try {
-                enumerator = (IMMDeviceEnumerator)(new MMDeviceEnumerator());
-                int hr = enumerator.GetDefaultAudioEndpoint(0, 1, out device);
-                if (hr != 0 || device == null) {
-                    _lastError = "GetDefaultAudioEndpoint HR=0x" + hr.ToString("X8");
+                uint targetPid = FindRootSpotifyPid();
+                if (targetPid == 0) {
+                    lock (_lock) { _targetPid = 0; _mode = "waiting-spotify"; _lastError = ""; }
                     SetZero();
                     Thread.Sleep(500);
                     continue;
                 }
 
-                Guid iidClient = IID_IAudioClient;
-                object objClient;
-                hr = device.Activate(ref iidClient, CLSCTX_ALL, IntPtr.Zero, out objClient);
-                if (hr != 0 || objClient == null) {
-                    _lastError = "Activate IAudioClient HR=0x" + hr.ToString("X8");
-                    SetZero();
-                    Thread.Sleep(500);
-                    continue;
-                }
-                audioClient = (IAudioClient)objClient;
-
-                hr = audioClient.GetMixFormat(out pwfx);
-                if (hr != 0 || pwfx == IntPtr.Zero) {
-                    _lastError = "GetMixFormat HR=0x" + hr.ToString("X8");
+                int hr = ActivateProcessLoopbackClient(targetPid, out audioClient);
+                if (hr != 0 || audioClient == null) {
+                    lock (_lock) {
+                        _targetPid = targetPid;
+                        _mode = "error";
+                        _lastError = "ActivateProcessLoopback HR=0x" + hr.ToString("X8");
+                    }
                     SetZero();
                     Thread.Sleep(500);
                     continue;
                 }
 
-                WAVEFORMATEX fmt = (WAVEFORMATEX)Marshal.PtrToStructure(pwfx, typeof(WAVEFORMATEX));
-                int channels = Math.Max(1, (int)fmt.nChannels);
-                int sampleRate = Math.Max(8000, (int)fmt.nSamplesPerSec);
-                int bits = (int)fmt.wBitsPerSample;
-                int blockAlign = Math.Max(1, (int)fmt.nBlockAlign);
-                bool isFloat = (fmt.wFormatTag == 3 && bits == 32);
-                bool isPcm16 = (fmt.wFormatTag == 1 && bits == 16);
-                if (fmt.wFormatTag == 0xFFFE && fmt.cbSize >= 22) {
-                    int subFormatTag = Marshal.ReadInt32(pwfx, 24);
-                    if (subFormatTag == 3 && bits == 32) isFloat = true;
-                    else if (subFormatTag == 1 && bits == 16) isPcm16 = true;
-                }
+                // Process Loopback does not implement GetMixFormat(); try 48kHz stereo float32, then PCM16
+                WAVEFORMATEX fmt = new WAVEFORMATEX();
+                fmt.wFormatTag = 3; // IEEE float
+                fmt.nChannels = 2;
+                fmt.nSamplesPerSec = 48000;
+                fmt.wBitsPerSample = 32;
+                fmt.nBlockAlign = 8;
+                fmt.nAvgBytesPerSec = 384000;
+                fmt.cbSize = 0;
 
-                if (!isFloat && !isPcm16) {
-                    _lastError = "Unsupported mix format tag=" + fmt.wFormatTag + " bits=" + bits;
-                    SetZero();
-                    Thread.Sleep(1000);
-                    continue;
-                }
+                int fmtSize = Marshal.SizeOf(typeof(WAVEFORMATEX));
+                pwfx = Marshal.AllocHGlobal(fmtSize);
+                Marshal.StructureToPtr(fmt, pwfx, false);
 
-                // 100ms shared loopback buffer
+                bool isFloat = true;
                 hr = audioClient.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, 1000000L, 0L, pwfx, IntPtr.Zero);
                 if (hr != 0) {
-                    _lastError = "Initialize HR=0x" + hr.ToString("X8");
-                    SetZero();
-                    Thread.Sleep(500);
-                    continue;
+                    int floatHr = hr;
+                    fmt.wFormatTag = 1; // PCM16
+                    fmt.nChannels = 2;
+                    fmt.nSamplesPerSec = 48000;
+                    fmt.wBitsPerSample = 16;
+                    fmt.nBlockAlign = 4;
+                    fmt.nAvgBytesPerSec = 192000;
+                    fmt.cbSize = 0;
+                    Marshal.StructureToPtr(fmt, pwfx, false);
+                    isFloat = false;
+                    hr = audioClient.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, 1000000L, 0L, pwfx, IntPtr.Zero);
+                    if (hr != 0) {
+                        lock (_lock) {
+                            _targetPid = targetPid;
+                            _mode = "error";
+                            _lastError = "Initialize float=0x" + floatHr.ToString("X8") + " pcm16=0x" + hr.ToString("X8");
+                        }
+                        SetZero();
+                        Thread.Sleep(500);
+                        continue;
+                    }
                 }
+
+                int channels = (int)fmt.nChannels;
+                int sampleRate = (int)fmt.nSamplesPerSec;
+                int blockAlign = (int)fmt.nBlockAlign;
 
                 Guid iidCapture = IID_IAudioCaptureClient;
                 object objCapture;
                 hr = audioClient.GetService(ref iidCapture, out objCapture);
                 if (hr != 0 || objCapture == null) {
-                    _lastError = "GetService Capture HR=0x" + hr.ToString("X8");
+                    lock (_lock) {
+                        _targetPid = targetPid;
+                        _mode = "error";
+                        _lastError = "GetService Capture HR=0x" + hr.ToString("X8");
+                    }
                     SetZero();
                     Thread.Sleep(500);
                     continue;
@@ -259,13 +441,24 @@ public static class WasapiBeatAnalyzer {
 
                 hr = audioClient.Start();
                 if (hr != 0) {
-                    _lastError = "Start HR=0x" + hr.ToString("X8");
+                    lock (_lock) {
+                        _targetPid = targetPid;
+                        _mode = "error";
+                        _lastError = "Start HR=0x" + hr.ToString("X8");
+                    }
                     SetZero();
                     Thread.Sleep(500);
                     continue;
                 }
 
-                _lastError = "";
+                lock (_lock) {
+                    _targetPid = targetPid;
+                    _mode = "process-loopback";
+                    _lastError = "";
+                    _live = true;
+                }
+                long lastPidCheckTicks = DateTime.UtcNow.Ticks;
+
                 // Filter coefficients for sample rate
                 double lpDcAlpha = 1.0 - Math.Exp(-2.0 * Math.PI * 28.0 / sampleRate);
                 double lpBassAlpha = 1.0 - Math.Exp(-2.0 * Math.PI * 140.0 / sampleRate);
@@ -291,19 +484,31 @@ public static class WasapiBeatAnalyzer {
                 long lastKickTicks = 0;
 
                 while (ShouldCapture()) {
+                    long loopNowTicks = DateTime.UtcNow.Ticks;
+                    if (loopNowTicks - lastPidCheckTicks > 20000000L) {
+                        lastPidCheckTicks = loopNowTicks;
+                        if (FindRootSpotifyPid() != targetPid) {
+                            break;
+                        }
+                    }
+
                     uint packetSize = 0;
                     hr = captureClient.GetNextPacketSize(out packetSize);
                     if (hr == AUDCLNT_E_DEVICE_INVALIDATED) {
-                        _lastError = "Device invalidated, reinitializing";
+                        lock (_lock) { _lastError = "Device invalidated, reinitializing"; }
                         break;
                     }
                     if (hr != 0) break;
 
                     if (packetSize == 0) {
-                        // Gentle decay during silence gaps
-                        beatEnv *= 0.94;
+                        // Clean decay during silence / pause so all bands drop to 0.000
+                        beatEnv *= 0.90;
+                        if (beatEnv < 0.002) beatEnv = 0.0;
                         lock (_lock) {
                             _live = true;
+                            _bass *= 0.85f; if (_bass < 0.002f) _bass = 0f;
+                            _mid *= 0.85f; if (_mid < 0.002f) _mid = 0f;
+                            _high *= 0.85f; if (_high < 0.002f) _high = 0f;
                             _beat = (float)Math.Max(0.0, Math.Min(1.0, beatEnv));
                         }
                         Thread.Sleep(5);
@@ -444,17 +649,15 @@ public static class WasapiBeatAnalyzer {
 
                 try { audioClient.Stop(); } catch {}
             } catch (Exception ex) {
-                _lastError = ex.Message;
+                lock (_lock) { _mode = "error"; _lastError = ex.Message; }
                 SetZero();
                 Thread.Sleep(500);
             } finally {
                 if (pwfx != IntPtr.Zero) {
-                    try { Marshal.FreeCoTaskMem(pwfx); } catch {}
+                    try { Marshal.FreeHGlobal(pwfx); } catch {}
                 }
                 if (captureClient != null) { try { Marshal.ReleaseComObject(captureClient); } catch {} }
                 if (audioClient != null) { try { Marshal.ReleaseComObject(audioClient); } catch {} }
-                if (device != null) { try { Marshal.ReleaseComObject(device); } catch {} }
-                if (enumerator != null) { try { Marshal.ReleaseComObject(enumerator); } catch {} }
                 SetZero();
             }
         }
