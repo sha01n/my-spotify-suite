@@ -116,8 +116,83 @@
         ],
         rafId: null,
         timerId: null,
-        hudIdleTimer: null
+        hudIdleTimer: null,
+        liveAudioTs: 0,
+        liveBass: 0,
+        liveMid: 0,
+        liveHigh: 0,
+        liveBeat: 0,
+        sseConnected: false,
+        sseSource: null,
+        sseRetryTimer: null
     };
+
+    function stopAudioStream() {
+        if (STATE.sseRetryTimer) {
+            clearTimeout(STATE.sseRetryTimer);
+            STATE.sseRetryTimer = null;
+        }
+        if (STATE.sseSource) {
+            try { STATE.sseSource.close(); } catch (_) {}
+            STATE.sseSource = null;
+        }
+        STATE.sseConnected = false;
+    }
+
+    function startAudioStream() {
+        if (IS_MACOS || !isAnyVisualActive() || document.hidden) return;
+        if (STATE.sseSource) return;
+        if (STATE.sseRetryTimer) {
+            clearTimeout(STATE.sseRetryTimer);
+            STATE.sseRetryTimer = null;
+        }
+        try {
+            const es = new EventSource("http://127.0.0.1:29876/stream");
+            STATE.sseSource = es;
+            es.onopen = () => {
+                STATE.sseConnected = true;
+            };
+            es.onmessage = (ev) => {
+                try {
+                    const arr = JSON.parse(ev.data);
+                    if (Array.isArray(arr) && arr.length >= 5) {
+                        const b = Number(arr[0]);
+                        const m = Number(arr[1]);
+                        const h = Number(arr[2]);
+                        const bt = Number(arr[3]);
+                        const cs2 = Number(arr[4]);
+                        if (Number.isFinite(b) && Number.isFinite(m) && Number.isFinite(h) && Number.isFinite(bt)) {
+                            STATE.liveBass = b;
+                            STATE.liveMid = m;
+                            STATE.liveHigh = h;
+                            STATE.liveBeat = bt;
+                            STATE.liveAudioTs = performance.now();
+                            STATE.sseConnected = true;
+                        }
+                        if (cs2 === 1 && !STATE.cs2Detected) {
+                            STATE.cs2Detected = true;
+                            if (!STATE.gameMode) setGameMode(true, "cs2");
+                        }
+                    }
+                } catch (_) {}
+            };
+            es.onerror = () => {
+                if (STATE.sseSource === es) {
+                    try { es.close(); } catch (_) {}
+                    STATE.sseSource = null;
+                }
+                STATE.sseConnected = false;
+                if (isAnyVisualActive() && !document.hidden && !STATE.sseRetryTimer) {
+                    STATE.sseRetryTimer = setTimeout(() => {
+                        STATE.sseRetryTimer = null;
+                        startAudioStream();
+                    }, 4000);
+                }
+            };
+        } catch (_) {
+            STATE.sseConnected = false;
+        }
+    }
 
     function stopRenderLoop() {
         if (STATE.rafId) {
@@ -128,6 +203,7 @@
             clearTimeout(STATE.timerId);
             STATE.timerId = null;
         }
+        stopAudioStream();
     }
 
     function isAnyVisualActive() {
@@ -365,6 +441,16 @@
             pointer-events: none !important;
         }
 
+        /* Hide glaring solid-color Radio / Pickasso playlist hero banners while keeping Artist hero photos (OG Buda, etc.) intact */
+        body.agy-live-bg.agy-playlist-page .MlWLm9_5qALi6Ay0_OCr,
+        body.agy-live-bg.agy-playlist-page .FNyVAJwiyJvKSs7fgcmI,
+        body.agy-live-bg [data-testid="background-image"][style*="pickasso"],
+        body.agy-live-bg [data-testid="background-image"][style*="seed-mix"] {
+            display: none !important;
+            opacity: 0 !important;
+            background-image: none !important;
+        }
+
         /* Smoothly fade the bottom of Artist hero banners (.under-main-view / .MlWLm9_5qALi6Ay0_OCr / .FNyVAJwiyJvKSs7fgcmI) & hide 40vh scroll curtain! */
         body.agy-live-bg .under-main-view,
         body.agy-live-bg .MlWLm9_5qALi6Ay0_OCr,
@@ -573,6 +659,15 @@
         body.agy-live-bg.agy-cinema-active .Root__main-view,
         body.agy-live-bg.agy-cinema-active .Root__nav-bar,
         html:not([data-right-sidebar-open-postEnter]):not([data-right-sidebar-open-duringEnter]) body.agy-live-bg.agy-cinema-active .Root__top-container:not([data-right-sidebar-open-postEnter]):not([data-right-sidebar-open-duringEnter]) .Root__right-sidebar {
+            opacity: 0 !important;
+            visibility: hidden !important;
+            background: transparent !important;
+            pointer-events: none !important;
+        }
+        /* Whenever Cinema spans full width over the right sidebar, hide .Root__right-sidebar unconditionally so zero vertical seam appears */
+        body.agy-live-bg.agy-cinema-fullwidth .Root__right-sidebar,
+        body.agy-live-bg.agy-cinema-fullwidth .Root__main-view,
+        body.agy-live-bg.agy-cinema-fullwidth .Root__nav-bar {
             opacity: 0 !important;
             visibility: hidden !important;
             background: transparent !important;
@@ -1417,7 +1512,13 @@
         const rawProg = Spicetify.Player.getProgress ? Number(Spicetify.Player.getProgress()) : 0;
         const progressSec = Number.isFinite(rawProg) ? Math.max(0, rawProg / 1000.0) : 0;
 
-        if (!isPlaying) {
+        const hasLiveAudio = (performance.now() - STATE.liveAudioTs) < 600;
+        if (hasLiveAudio) {
+            STATE.rawBass = STATE.liveBass;
+            STATE.rawMid = STATE.liveMid;
+            STATE.rawHigh = STATE.liveHigh;
+            STATE.rawBeat = STATE.liveBeat;
+        } else if (!isPlaying) {
             STATE.rawBass = 0;
             STATE.rawMid = 0.12;
             STATE.rawHigh = 0.08;
@@ -1471,7 +1572,9 @@
         }
 
         const smooth = Math.min(0.985, Math.max(0.15, Number.isFinite(CFG.smoothness) ? CFG.smoothness : 0.94));
-        const alpha = 1.0 - Math.pow(smooth, smoothDt * 60.0 * 0.25);
+        const attackAlpha = Math.min(1.0, 0.58 + (1.0 - smooth) * 0.40);
+        const releaseAlpha = 1.0 - Math.pow(smooth, smoothDt * 60.0 * 0.36);
+        const follow = (cur, raw) => cur + (raw - cur) * (raw > cur ? attackAlpha : releaseAlpha);
 
         if (!Number.isFinite(STATE.bass)) STATE.bass = 0;
         if (!Number.isFinite(STATE.mid)) STATE.mid = 0.12;
@@ -1481,10 +1584,10 @@
         if (!Number.isFinite(STATE.warpPhase)) STATE.warpPhase = 0;
         if (!Number.isFinite(STATE.rotPhase)) STATE.rotPhase = 0;
 
-        STATE.bass += (STATE.rawBass - STATE.bass) * alpha;
-        STATE.mid  += (STATE.rawMid  - STATE.mid)  * alpha;
-        STATE.high += (STATE.rawHigh - STATE.high) * alpha;
-        STATE.beatPulse += (STATE.rawBeat - STATE.beatPulse) * alpha;
+        STATE.bass = follow(STATE.bass, STATE.rawBass);
+        STATE.mid  = follow(STATE.mid,  STATE.rawMid);
+        STATE.high = follow(STATE.high, STATE.rawHigh);
+        STATE.beatPulse = follow(STATE.beatPulse, STATE.rawBeat);
 
         const colAlpha = Math.min(1.0, smoothDt * 1.8);
         for (let c = 0; c < 3; c++) {
@@ -1608,7 +1711,10 @@
                 colors: STATE.currentColors[0].map((v) => Number(v.toFixed(3))),
                 centerPixel,
                 glErr,
-                framesDrawn
+                framesDrawn,
+                sseConnected: STATE.sseConnected,
+                liveAudioActive: (performance.now() - STATE.liveAudioTs) < 600,
+                beatsCount: STATE.beats ? STATE.beats.length : 0
             };
             fetch("http://127.0.0.1:29876/diag", {
                 method: "POST",
@@ -1723,19 +1829,19 @@
                 float fi = float(i);
                 float freq = 1.6 + fi * 0.55;
                 float speed = t * (0.65 + fi * 0.18) + fi * 1.9;
-                float amp = (0.28 + 0.09 * fi) * (1.0 + u_mid * 0.30 * u_react);
+                float amp = (0.28 + 0.09 * fi) * (1.0 + u_bass * 0.45 * u_react + u_mid * 0.25 * u_react);
                 float wave = sin(p.x * freq + speed) * amp
                            + cos(p.x * (freq * 1.7) - u_warpPhase * 0.55 + fi) * (amp * 0.42);
                 float offsetY = (fi - 1.5) * 0.34;
                 float d = abs(p.y - offsetY - wave);
 
-                float ribbon = exp(-d * (4.2 - u_beat * 0.8 * u_react)) * 0.55;
-                float core = 0.022 / (d * d + 0.028);
+                float ribbon = exp(-d * max(1.6, 4.2 - u_beat * 1.45 * u_react)) * (0.52 + u_beat * 0.35 * u_react);
+                float core = (0.022 + 0.016 * u_beat * u_react) / (d * d + 0.026);
 
-                vec3 c = mix(u_col1, u_col2, 0.5 + 0.5 * sin(p.x * 0.8 + fi * 1.4 + t * 0.3));
+                vec3 c = mix(u_col1, u_col2, 0.5 + 0.5 * sin(p.x * 0.8 + fi * 1.4 + t * 0.3 + u_mid * 0.9 * u_react));
                 c = mix(c, u_col3, fi / 3.0);
 
-                col += c * (ribbon + core * 0.45) * (0.45 + 0.35 * u_glow);
+                col += c * (ribbon + core * 0.45) * (0.45 + 0.35 * u_glow) * (1.0 + u_beat * 0.38 * u_react);
             }
 
             float vig = 1.0 - 0.25 * dot(uv * 0.65, uv * 0.65);
@@ -1759,7 +1865,7 @@
 
             vec3 col = mix(u_col1, u_col2, w1);
             col = mix(col, u_col3, w2 * 0.72);
-            col += mix(u_col1, u_col3, 0.5) * (w3 * w3) * (0.28 + u_beat * 0.55 * u_react) * u_glow;
+            col += mix(u_col1, u_col3, 0.5) * (w3 * w3) * (0.28 + u_beat * 0.72 * u_react + u_bass * 0.25 * u_react) * u_glow;
 
             float vig = 1.0 - 0.32 * dot(uv * 0.65, uv * 0.65);
             return col * vig;
@@ -2080,7 +2186,7 @@
         }
 
         framesDrawn++;
-        if (!diagSent && framesDrawn === 10) {
+        if (!diagSent && framesDrawn === 20) {
             let centerPixel = [0, 0, 0, 0];
             let glErr = 0;
             try {
@@ -2161,6 +2267,7 @@
 
         if (isAnyVisualActive()) {
             fetchTrackAudioAnalysis();
+            startAudioStream();
             if (!STATE.rafId && !STATE.timerId) {
                 STATE.lastDrawTime = 0;
                 STATE.lastStepTime = performance.now();
@@ -2649,7 +2756,13 @@
         });
     }
 
+    function syncRouteClasses() {
+        const path = Spicetify.Platform?.History?.location?.pathname || window.location.pathname || "";
+        document.body.classList.toggle("agy-playlist-page", path.startsWith("/playlist/"));
+    }
+
     createDOM();
+    syncRouteClasses();
     if (STATE.gameMode) {
         document.body.classList.add("agy-cs2-gamemode");
     }
@@ -2665,19 +2778,23 @@
 
     if (Spicetify.Platform?.History?.listen) {
         Spicetify.Platform.History.listen(() => {
+            syncRouteClasses();
             if (STATE.liveBgOpen) setTimeout(applyDeepGlassPass, 250);
             setTimeout(syncCinemaState, 120);
         });
     }
 
     function syncCinemaState() {
-        const hasLegacyCinema = !!document.querySelector(IS_MACOS ? ".Root__cinema-view, .BKBhMtk7_HSsKiFLJtC_" : ".Root__cinema-view");
+        const legacyCinema = document.querySelector(IS_MACOS ? ".Root__cinema-view, .BKBhMtk7_HSsKiFLJtC_" : ".Root__cinema-view");
         const npvCinema = document.querySelector(".bqyjjRCBJEN5LJ13mPoV");
         const hasNpvCinema = !!(npvCinema && (npvCinema.classList.contains("aQaxpTyx7ikw49R57CS3") || npvCinema.getAttribute("aria-hidden") === "false"));
         const lyricsCinema = document.querySelector(".Root__lyrics-cinema");
         const hasLyricsCinema = !!(lyricsCinema && lyricsCinema.childElementCount > 0 && window.getComputedStyle(lyricsCinema).display !== "none");
-        document.body.classList.toggle("agy-cinema-active", hasLegacyCinema || hasNpvCinema || hasLyricsCinema);
+        const activeCinemaEl = hasNpvCinema ? npvCinema : (hasLyricsCinema ? lyricsCinema : legacyCinema);
+        const cinemaCoversRight = !!(activeCinemaEl && (activeCinemaEl.getBoundingClientRect().right >= window.innerWidth - 24));
+        document.body.classList.toggle("agy-cinema-active", !!(legacyCinema || hasNpvCinema || hasLyricsCinema));
         document.body.classList.toggle("agy-cinema-lyrics", hasLyricsCinema);
+        document.body.classList.toggle("agy-cinema-fullwidth", cinemaCoversRight);
     }
 
     const observedCinemaEls = new WeakSet();
@@ -2702,20 +2819,31 @@
         if (lyricsCinema) {
             new MutationObserver(syncCinemaState).observe(lyricsCinema, { childList: true, attributes: true, attributeFilter: ["style", "class"] });
         }
+        new MutationObserver(() => {
+            syncCinemaState();
+            setTimeout(syncCinemaState, 260);
+        }).observe(document.documentElement, {
+            attributes: true,
+            attributeFilter: ["data-right-sidebar-open-postEnter", "data-right-sidebar-open-duringEnter", "data-transition"]
+        });
         bindNpvCinemaObserver();
         syncCinemaState();
     }, 1000);
 
+    window.addEventListener("resize", syncCinemaState);
     window.addEventListener("focus", () => { STATE.windowFocused = true; });
     window.addEventListener("blur", () => { STATE.windowFocused = false; });
 
     document.addEventListener("visibilitychange", () => {
         if (document.hidden) {
             stopRenderLoop();
-        } else if (!document.hidden && isAnyVisualActive() && !STATE.rafId && !STATE.timerId) {
-            STATE.lastDrawTime = 0;
-            STATE.lastStepTime = performance.now();
-            STATE.rafId = requestAnimationFrame(renderLoop);
+        } else if (!document.hidden && isAnyVisualActive()) {
+            startAudioStream();
+            if (!STATE.rafId && !STATE.timerId) {
+                STATE.lastDrawTime = 0;
+                STATE.lastStepTime = performance.now();
+                STATE.rafId = requestAnimationFrame(renderLoop);
+            }
         }
     });
 
