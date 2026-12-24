@@ -813,8 +813,15 @@ public static class WasapiBeatAnalyzer {
 }
 
 public static class LocalBridgeServer {
+    public const string GuardVersion = "2.6.0";
     public static volatile bool Cs2Running = false;
     public static volatile string LastDiagJson = "{}";
+    public static volatile bool UpdateRequested = false;
+    public static volatile string UpdateState = "idle";
+    public static volatile string UpdateError = "";
+
+    private static readonly object _updateLock = new object();
+    private static long _lastUpdateReqTicks = 0;
 
     private static TcpListener _listener = null;
     private static Thread _acceptThread = null;
@@ -973,6 +980,38 @@ public static class LocalBridgeServer {
                 return;
             }
 
+            if (text.StartsWith("GET /update-status")) {
+                string errEsc = (UpdateError ?? "").Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", " ").Replace("\n", " ");
+                string stEsc = (UpdateState ?? "idle").Replace("\\", "\\\\").Replace("\"", "\\\"");
+                string updJson = "{\"state\":\"" + stEsc + "\",\"error\":\"" + errEsc + "\",\"guardVersion\":\"" + GuardVersion + "\"}";
+                WriteResponse(stream, "200 OK", "application/json", updJson);
+                return;
+            }
+
+            if (text.StartsWith("POST /update")) {
+                if (Cs2Running) {
+                    WriteResponse(stream, "409 Conflict", "application/json", "{\"ok\":false,\"error\":\"CS2 running\"}");
+                    return;
+                }
+                bool accepted = false;
+                lock (_updateLock) {
+                    long nowTicks = DateTime.UtcNow.Ticks;
+                    if (nowTicks - _lastUpdateReqTicks >= TimeSpan.FromSeconds(15).Ticks) {
+                        _lastUpdateReqTicks = nowTicks;
+                        UpdateState = "starting";
+                        UpdateError = "";
+                        UpdateRequested = true;
+                        accepted = true;
+                    }
+                }
+                if (accepted) {
+                    WriteResponse(stream, "200 OK", "application/json", "{\"ok\":true,\"status\":\"starting\"}");
+                } else {
+                    WriteResponse(stream, "200 OK", "application/json", "{\"ok\":true,\"status\":\"already-starting\"}");
+                }
+                return;
+            }
+
             if (text.StartsWith("GET /stream")) {
                 string sseHdr =
                     "HTTP/1.1 200 OK\r\n" +
@@ -1098,8 +1137,39 @@ function Start-SpotifyNormalWindow {
         $startup = New-CimInstance -ClassName Win32_ProcessStartup -Property @{ ShowWindow = [uint16]1 } -ClientOnly
         Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
             CommandLine = "`"$spotifyExe`""
+            CurrentDirectory = (Join-Path $env:APPDATA "Spotify")
             ProcessStartupInformation = $startup
         } | Out-Null
+    }
+}
+
+function Start-SuiteSelfUpdate {
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        $ScriptRoot = if ($PSScriptRoot) { Split-Path -Parent $PSScriptRoot } else { Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path) }
+        $localUpdater = Join-Path $ScriptRoot "update-suite.ps1"
+        $tempUpdater = Join-Path $env:TEMP "agy-spotify-updater.ps1"
+
+        if (Test-Path $localUpdater) {
+            Copy-Item -Path $localUpdater -Destination $tempUpdater -Force
+        } else {
+            $rawUrl = "https://raw.githubusercontent.com/sha01n/my-spotify-suite/main/update-suite.ps1?t=" + [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+            Invoke-WebRequest -Uri $rawUrl -OutFile $tempUpdater -UseBasicParsing -TimeoutSec 20
+        }
+
+        $cmd = "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$tempUpdater`" -InstallDir `"$ScriptRoot`""
+        $res = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmd }
+        if ($res.ReturnValue -eq 0) {
+            [LocalBridgeServer]::UpdateState = "running"
+            Write-Host "[CS2 Guard] Spawned self-updater PID=$($res.ProcessId)" -ForegroundColor Cyan
+        } else {
+            [LocalBridgeServer]::UpdateState = "error"
+            [LocalBridgeServer]::UpdateError = "Win32_Process Create returned $($res.ReturnValue)"
+        }
+    } catch {
+        [LocalBridgeServer]::UpdateState = "error"
+        [LocalBridgeServer]::UpdateError = "$_"
+        Write-Host "[CS2 Guard] Failed to start self-updater: $_" -ForegroundColor Red
     }
 }
 
@@ -1247,6 +1317,10 @@ try {
             if ($trimNow) { $LastTrim = $now }
             Optimize-BackgroundForCS2 -EnableGameMode $true -DoRamTrim $trimNow
         } else {
+            if ([LocalBridgeServer]::UpdateRequested) {
+                [LocalBridgeServer]::UpdateRequested = $false
+                Start-SuiteSelfUpdate
+            }
             # When not in CS2, check every 60 seconds for Spotify auto-update or WARP software fallback
             if (($now - $LastSpicetifyCheck).TotalSeconds -ge 60) {
                 $LastSpicetifyCheck = $now

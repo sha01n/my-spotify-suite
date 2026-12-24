@@ -17,6 +17,22 @@
         document.body.classList.add("agy-mac");
     }
 
+    const SUITE_VERSION = "2.6.0";
+    const SUITE_REPO_RAW = "https://raw.githubusercontent.com/sha01n/my-spotify-suite/main";
+
+    function compareVersions(a, b) {
+        const pa = String(a || "0").split(".").map((n) => parseInt(n, 10) || 0);
+        const pb = String(b || "0").split(".").map((n) => parseInt(n, 10) || 0);
+        const len = Math.max(pa.length, pb.length);
+        for (let i = 0; i < len; i++) {
+            const va = pa[i] || 0;
+            const vb = pb[i] || 0;
+            if (va > vb) return 1;
+            if (va < vb) return -1;
+        }
+        return 0;
+    }
+
     const CAN_OFFSCREEN_WORKER = !IS_MACOS
         && typeof Worker !== "undefined"
         && typeof Blob !== "undefined"
@@ -161,7 +177,10 @@
         sseWindowStart: 0,
         sseRateHz: 0,
         isPlaying: false,
-        lastPlayCheckTs: 0
+        lastPlayCheckTs: 0,
+        availableUpdate: null,
+        updateInProgress: false,
+        dismissedUpdateVer: ""
     };
 
     function getCachedIsPlaying(now) {
@@ -340,6 +359,107 @@
         .agy-btn.active-gamemode {
             background: linear-gradient(135deg, #0ba360, #3cba92) !important;
             border-color: #5ffbf1 !important;
+        }
+        .agy-btn.update-available {
+            display: none !important;
+            background: linear-gradient(135deg, #00d2ff, #3a7bd5) !important;
+            border-color: #8cf3ff !important;
+            color: #ffffff !important;
+            box-shadow: 0 0 12px rgba(0, 210, 255, 0.45) !important;
+        }
+        .agy-btn.update-available.visible {
+            display: inline-flex !important;
+        }
+        #agy-update-toast {
+            position: fixed;
+            bottom: 96px;
+            right: 20px;
+            width: 340px;
+            z-index: 9998;
+            background: rgba(12, 14, 24, 0.96);
+            border: 1px solid rgba(95, 251, 241, 0.35);
+            border-radius: 14px;
+            padding: 14px 16px;
+            color: #fff;
+            box-shadow: 0 16px 42px rgba(0, 0, 0, 0.75);
+            display: none;
+            flex-direction: column;
+            gap: 9px;
+            pointer-events: auto !important;
+            -webkit-app-region: no-drag !important;
+            app-region: no-drag !important;
+        }
+        #agy-update-toast.open {
+            display: flex !important;
+        }
+        .agy-upd-title {
+            font-size: 13.5px;
+            font-weight: 800;
+            color: #5ffbf1;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+        .agy-upd-notes {
+            font-size: 12px;
+            line-height: 1.4;
+            color: rgba(255, 255, 255, 0.88);
+        }
+        .agy-upd-actions {
+            display: flex;
+            gap: 8px;
+            margin-top: 2px;
+        }
+        .agy-upd-primary {
+            flex: 1;
+            background: linear-gradient(135deg, #00c6ff, #0ba360);
+            border: 1px solid rgba(140, 243, 255, 0.55);
+            color: #fff;
+            border-radius: 9px;
+            padding: 7px 12px;
+            font-size: 12px;
+            font-weight: 700;
+            cursor: pointer !important;
+        }
+        .agy-upd-primary:disabled {
+            opacity: 0.65;
+            cursor: default !important;
+        }
+        .agy-upd-secondary {
+            background: rgba(255, 255, 255, 0.08);
+            border: 1px solid rgba(255, 255, 255, 0.18);
+            color: rgba(255, 255, 255, 0.85);
+            border-radius: 9px;
+            padding: 7px 12px;
+            font-size: 12px;
+            font-weight: 600;
+            cursor: pointer !important;
+        }
+        .agy-st-update-box {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            border-top: 1px solid rgba(255, 255, 255, 0.10);
+            padding-top: 10px;
+            margin-top: 2px;
+            font-size: 11px;
+            color: rgba(255, 255, 255, 0.72);
+        }
+        .agy-st-upd-btn {
+            background: rgba(255, 255, 255, 0.09);
+            border: 1px solid rgba(255, 255, 255, 0.18);
+            color: #fff;
+            border-radius: 7px;
+            padding: 4px 10px;
+            font-size: 11px;
+            font-weight: 700;
+            cursor: pointer !important;
+            white-space: nowrap;
+        }
+        .agy-st-upd-btn:hover {
+            background: rgba(95, 251, 241, 0.18);
+            border-color: rgba(95, 251, 241, 0.45);
         }
 
         /* =====================================================================
@@ -3593,8 +3713,42 @@
                     <option value="ocean">💙 Глубокий океан (Aqua & Indigo)</option>
                 </select>
             </div>
+
+            <div class="agy-st-update-box">
+                <span id="agy-st-update-status">Версия v${SUITE_VERSION}</span>
+                <button type="button" class="agy-st-upd-btn" id="agy-st-check-update">🔄 Проверить</button>
+            </div>
         `;
         document.body.appendChild(stPanel);
+
+        const updToast = document.createElement("div");
+        updToast.id = "agy-update-toast";
+        updToast.innerHTML = `
+            <div class="agy-upd-title">
+                <span id="agy-upd-heading">🚀 Доступно обновление</span>
+                <span style="cursor:pointer;padding:0 4px;color:rgba(255,255,255,0.65);" id="agy-upd-x">✕</span>
+            </div>
+            <div class="agy-upd-notes" id="agy-upd-notes"></div>
+            <div class="agy-upd-actions">
+                <button type="button" class="agy-upd-primary" id="agy-upd-install">⬇ Установить</button>
+                <button type="button" class="agy-upd-secondary" id="agy-upd-later">Позже</button>
+            </div>
+        `;
+        document.body.appendChild(updToast);
+
+        const closeUpdateToast = (rememberDismiss) => {
+            if (rememberDismiss && STATE.availableUpdate) {
+                STATE.dismissedUpdateVer = STATE.availableUpdate.version;
+            }
+            updToast.classList.remove("open");
+        };
+        document.getElementById("agy-upd-x")?.addEventListener("click", (e) => { e.stopPropagation(); closeUpdateToast(true); });
+        document.getElementById("agy-upd-later")?.addEventListener("click", (e) => { e.stopPropagation(); closeUpdateToast(true); });
+        document.getElementById("agy-upd-install")?.addEventListener("click", (e) => { e.stopPropagation(); triggerOneClickUpdate(); });
+        document.getElementById("agy-st-check-update")?.addEventListener("click", (e) => {
+            e.stopPropagation();
+            checkForSuiteUpdate(true);
+        });
 
         const toggleSettingsModal = (e) => {
             e?.stopPropagation();
@@ -3763,6 +3917,9 @@
         const wrap = document.createElement("div");
         wrap.id = "agy-topbar-wrap";
         wrap.innerHTML = `
+            <button type="button" id="agy-btn-update" class="agy-btn update-available" title="Доступно обновление My Spotify Suite">
+                ⬆ Обнова
+            </button>
             <button type="button" id="agy-btn-livebg" class="agy-btn ${STATE.liveBgOpen ? "active-livebg" : ""}" title="Включить/выключить живой фон">
                 ${STATE.liveBgOpen ? "🎨 Фон: ON" : "🎨 Фон"}
             </button>
@@ -3783,6 +3940,10 @@
             targetParent.prepend(wrap);
         }
 
+        document.getElementById("agy-btn-update")?.addEventListener("click", (e) => {
+            e.stopPropagation();
+            showUpdateToast();
+        });
         document.getElementById("agy-btn-livebg")?.addEventListener("click", (e) => {
             e.stopPropagation();
             toggleLiveBg();
@@ -3912,6 +4073,119 @@
             }
         }
     });
+
+    // =========================================================================
+    // AUTO-UPDATE CHECKER & 1-CLICK INSTALLER (WINDOWS & MACOS)
+    // =========================================================================
+    function showUpdateToast() {
+        const toast = document.getElementById("agy-update-toast");
+        const heading = document.getElementById("agy-upd-heading");
+        const notesEl = document.getElementById("agy-upd-notes");
+        const installBtn = document.getElementById("agy-upd-install");
+        if (!toast || !STATE.availableUpdate) return;
+        const u = STATE.availableUpdate;
+        if (heading) heading.textContent = `🚀 Доступна версия v${u.version}`;
+        if (notesEl) {
+            notesEl.textContent = u.notes
+                ? u.notes
+                : `Установлена v${SUITE_VERSION}. Нажми «Установить», чтобы обновиться.`;
+        }
+        if (installBtn && !STATE.updateInProgress) {
+            installBtn.disabled = false;
+            installBtn.textContent = IS_MACOS ? "📋 Скопировать команду" : "⬇ Установить";
+        }
+        toast.classList.add("open");
+    }
+
+    async function checkForSuiteUpdate(manual = false) {
+        if (!manual && STATE.gameMode) return;
+        const statusEl = document.getElementById("agy-st-update-status");
+        if (manual && statusEl) statusEl.textContent = "Проверяю обновления...";
+        try {
+            const res = await fetch(`${SUITE_REPO_RAW}/version.json?t=${Date.now()}`, { cache: "no-store" });
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            const remote = await res.json();
+            const remoteVer = String(remote.version || "").trim();
+            if (remoteVer && compareVersions(remoteVer, SUITE_VERSION) > 0) {
+                STATE.availableUpdate = {
+                    version: remoteVer,
+                    notes: String(remote.notes || ""),
+                    date: String(remote.date || "")
+                };
+                const btn = document.getElementById("agy-btn-update");
+                if (btn) {
+                    btn.textContent = `⬆ v${remoteVer}`;
+                    btn.classList.add("visible");
+                }
+                if (statusEl) statusEl.textContent = `Доступна v${remoteVer}!`;
+                if (manual || STATE.dismissedUpdateVer !== remoteVer) {
+                    showUpdateToast();
+                }
+            } else if (manual) {
+                if (statusEl) statusEl.textContent = `Актуальная (v${SUITE_VERSION})`;
+                Spicetify.showNotification?.(`Установлена последняя версия v${SUITE_VERSION}`);
+            }
+        } catch (_) {
+            if (manual) {
+                if (statusEl) statusEl.textContent = `Ошибка проверки (v${SUITE_VERSION})`;
+                Spicetify.showNotification?.("Не удалось проверить обновления (нет сети?)");
+            }
+        }
+    }
+
+    async function triggerOneClickUpdate() {
+        const notesEl = document.getElementById("agy-upd-notes");
+        const installBtn = document.getElementById("agy-upd-install");
+        if (IS_MACOS) {
+            const macCmd = "cd ~/my-spotify-suite && git fetch origin && git reset --hard origin/main && bash install-mac.sh";
+            try { await navigator.clipboard?.writeText(macCmd); } catch (_) {}
+            if (notesEl) notesEl.textContent = "Команда скопирована! Вставь её в Терминал на Mac.";
+            Spicetify.showNotification?.("📋 Команда обновления для macOS скопирована в буфер");
+            return;
+        }
+        if (STATE.updateInProgress) return;
+        STATE.updateInProgress = true;
+        if (installBtn) {
+            installBtn.disabled = true;
+            installBtn.textContent = "⏳ Обновляю...";
+        }
+        if (notesEl) notesEl.textContent = "⏳ Скачиваю обновление и перезапускаю Spotify...";
+        try {
+            const res = await fetch("http://127.0.0.1:29876/update", { method: "POST" });
+            const data = await res.json().catch(() => ({}));
+            if (res.ok && data.ok) {
+                Spicetify.showNotification?.("⏳ Обновление запущено! Spotify скоро перезапустится.");
+                return;
+            }
+            if (res.status === 409) {
+                STATE.updateInProgress = false;
+                if (installBtn) { installBtn.disabled = false; installBtn.textContent = "⬇ Установить"; }
+                if (notesEl) notesEl.textContent = "Закрой CS2 перед установкой обновления.";
+                return;
+            }
+            throw new Error(data.error || `HTTP ${res.status}`);
+        } catch (_) {
+            STATE.updateInProgress = false;
+            const winCmd = "irm https://raw.githubusercontent.com/sha01n/my-spotify-suite/main/update-suite.ps1 | iex";
+            try { await navigator.clipboard?.writeText(winCmd); } catch (_) {}
+            if (installBtn) { installBtn.disabled = false; installBtn.textContent = "📋 Команда скопирована"; }
+            if (notesEl) notesEl.textContent = `Guard не запущен. Вставь в PowerShell (уже скопировано): ${winCmd}`;
+            Spicetify.showNotification?.("📋 Команда обновления скопирована — вставь её в PowerShell");
+        }
+    }
+
+    try {
+        const lastSeen = localStorage.getItem("agy_last_seen_version");
+        if (lastSeen && compareVersions(SUITE_VERSION, lastSeen) > 0) {
+            setTimeout(() => {
+                Spicetify.showNotification?.(`✨ My Spotify Suite обновлён до v${SUITE_VERSION}!`);
+            }, 2500);
+        }
+        localStorage.setItem("agy_last_seen_version", SUITE_VERSION);
+    } catch (_) {}
+
+    setTimeout(() => checkForSuiteUpdate(false), 6000);
+    setInterval(() => checkForSuiteUpdate(false), 30 * 60 * 1000);
 
     setInterval(async () => {
         if (STATE.sseConnected) return;

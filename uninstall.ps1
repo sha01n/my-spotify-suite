@@ -9,10 +9,11 @@ Write-Host "==========================================================" -Foregro
 Write-Host " Rolling back Spotify to original factory state           " -ForegroundColor Yellow
 Write-Host "==========================================================" -ForegroundColor Yellow
 
-# 1. Stop CS2 background guard
+# 1. Stop CS2 background guard & remove autostart
 Write-Host "[1/3] Stopping CS2 background optimizer..." -ForegroundColor Cyan
+Remove-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name "SpotifyProSuiteGuard" -ErrorAction SilentlyContinue
 Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" -ErrorAction SilentlyContinue |
-    Where-Object { $_.CommandLine -like "*cs2-spotify-guard.ps1*" } |
+    Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -like "*cs2-spotify-guard.ps1*" } |
     ForEach-Object {
         Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
         Write-Host "      Stopped CS2 Guard process (PID: $($_.ProcessId))" -ForegroundColor Green

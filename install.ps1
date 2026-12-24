@@ -1,4 +1,4 @@
-# =============================================================================
+﻿# =============================================================================
 # Installer: Spotify Fractal Visualizer + CS2 Game Mode (Non-Interactive)
 # =============================================================================
 
@@ -12,7 +12,7 @@ $SpicetifyDir = Join-Path $env:LOCALAPPDATA "spicetify"
 $SpicetifyExe = Join-Path $SpicetifyDir "spicetify.exe"
 
 Write-Host "==========================================================" -ForegroundColor Cyan
-Write-Host " Installing Spotify Visualizer (3 modes) + CS2 Game Mode  " -ForegroundColor Cyan
+Write-Host " Installing Spotify Visualizer (4 modes) + CS2 Game Mode + Auto-Update " -ForegroundColor Cyan
 Write-Host "==========================================================" -ForegroundColor Cyan
 
 # 1. Check / Download official Spicetify CLI
@@ -61,13 +61,17 @@ try {
     & $SpicetifyExe backup apply
 }
 
-# 4. Start CS2 background guard
+# 4. Start CS2 background guard & register autostart
 Write-Host "[4/4] Starting CS2 background optimizer daemon..." -ForegroundColor Cyan
 Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" -ErrorAction SilentlyContinue |
-    Where-Object { $_.CommandLine -like "*cs2-spotify-guard.ps1*" } |
+    Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -like "*cs2-spotify-guard.ps1*" } |
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 
-Start-Process powershell.exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$GuardScript`""
+$guardRunCmd = "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$GuardScript`""
+try {
+    Set-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name "SpotifyProSuiteGuard" -Value $guardRunCmd -ErrorAction SilentlyContinue
+} catch {}
+Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $guardRunCmd } | Out-Null
 
 Write-Host ""
 Write-Host "[OK] Installation complete!" -ForegroundColor Green
