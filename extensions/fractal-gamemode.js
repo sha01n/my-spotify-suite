@@ -149,6 +149,11 @@
         liveMid: 0,
         liveHigh: 0,
         liveBeat: 0,
+        liveBars: new Float32Array(32),
+        bars: new Float32Array(32),
+        peaks: new Float32Array(32),
+        peakHold: new Float32Array(32),
+        peakVel: new Float32Array(32),
         sseConnected: false,
         sseSource: null,
         sseRetryTimer: null,
@@ -209,6 +214,12 @@
                             STATE.liveBeat = bt;
                             STATE.liveAudioTs = nowMs;
                             STATE.sseConnected = true;
+                            if (arr.length >= 6 && Array.isArray(arr[5]) && arr[5].length >= 32) {
+                                for (let bi = 0; bi < 32; bi++) {
+                                    const bv = Number(arr[5][bi]);
+                                    STATE.liveBars[bi] = Number.isFinite(bv) ? Math.max(0, Math.min(1, bv * 0.01)) : 0;
+                                }
+                            }
                             if (!STATE.sseWindowStart) {
                                 STATE.sseWindowStart = nowMs;
                                 STATE.sseMsgCount = 1;
@@ -1161,6 +1172,11 @@
             grid-template-columns: repeat(3, 1fr);
             gap: 6px;
         }
+        .agy-st-grid2 {
+            display: grid;
+            grid-template-columns: repeat(2, 1fr);
+            gap: 6px;
+        }
         .agy-preset-btn, .agy-shader-btn {
             background: rgba(255,255,255,0.07);
             border: 1px solid rgba(255,255,255,0.14);
@@ -1655,6 +1671,43 @@
         STATE.warpPhase += smoothDt * baseSpeed * (1.0 + STATE.bass * 0.42 * react);
         STATE.rotPhase  += smoothDt * baseSpeed * 0.20 * (1.0 + STATE.beatPulse * 0.25 * react);
 
+        if (STATE.shaderMode === 3) {
+            const barGain = 0.55 + 0.65 * react;
+            const barAtk = 1.0 - Math.exp(-smoothDt * (22.0 + (1.0 - smooth) * 28.0));
+            const barRel = 1.0 - Math.exp(-smoothDt * (4.5 + (1.0 - smooth) * 11.0));
+            for (let i = 0; i < 32; i++) {
+                let targetVal = 0;
+                if (hasLiveAudio) {
+                    targetVal = STATE.liveBars[i] * barGain;
+                } else if (isPlaying) {
+                    const x = i / 31.0;
+                    const env = Math.max(0.18, 1.0 - Math.abs(x - 0.35) * 0.85);
+                    const wave = 0.5 + 0.5 * Math.sin(STATE.phaseTime * 3.8 + i * 0.55) * Math.cos(STATE.warpPhase * 2.1 - i * 0.28);
+                    const bandMix = x < 0.30 ? STATE.bass : (x < 0.70 ? STATE.mid : STATE.high);
+                    targetVal = Math.min(1.0, (0.14 + bandMix * 0.72 + STATE.beatPulse * 0.30 * (1.0 - x * 0.6)) * env * (0.65 + 0.35 * wave) * barGain);
+                }
+                if (targetVal > 1.0) targetVal = 1.0;
+                const a = targetVal > STATE.bars[i] ? barAtk : barRel;
+                STATE.bars[i] += (targetVal - STATE.bars[i]) * a;
+                if (STATE.bars[i] < 0.002) STATE.bars[i] = 0;
+                if (STATE.bars[i] >= STATE.peaks[i]) {
+                    STATE.peaks[i] = STATE.bars[i];
+                    STATE.peakHold[i] = 0.16;
+                    STATE.peakVel[i] = 0.0;
+                } else if (STATE.peakHold[i] > 0) {
+                    STATE.peakHold[i] -= smoothDt;
+                } else {
+                    STATE.peakVel[i] += smoothDt * 2.1;
+                    STATE.peaks[i] = Math.max(STATE.bars[i], STATE.peaks[i] - STATE.peakVel[i] * smoothDt);
+                }
+                const o = i * 4;
+                specTexBytes[o] = Math.max(0, Math.min(255, Math.round(STATE.bars[i] * 255)));
+                specTexBytes[o + 1] = Math.max(0, Math.min(255, Math.round(STATE.peaks[i] * 255)));
+                specTexBytes[o + 2] = 0;
+                specTexBytes[o + 3] = 255;
+            }
+        }
+
         if (!Number.isFinite(STATE.bass)) STATE.bass = 0;
         if (!Number.isFinite(STATE.mid)) STATE.mid = 0.12;
         if (!Number.isFinite(STATE.high)) STATE.high = 0.08;
@@ -1682,12 +1735,14 @@
     }
 
     // =========================================================================
-    // WEBGL SHADER ENGINE (0: AURORA WAVES, 1: LIQUID GRADIENT, 2: LIGHTSPEED STARS)
+    // WEBGL SHADER ENGINE (0: AURORA WAVES, 1: LIQUID GRADIENT, 2: LIGHTSPEED STARS, 3: AIMP SPECTRUM)
     // =========================================================================
     let gl = null;
     let ctx2d = null;
     let program = null;
     let uniforms = {};
+    let specTex = null;
+    const specTexBytes = new Uint8Array(32 * 4);
     let rendererKind = "none";
     let framesDrawn = 0;
     let lastGlDiag = {};
@@ -1837,6 +1892,29 @@
                 ctx.lineTo(cx + dx * rHead, cy + dy * rHead);
                 ctx.stroke();
             }
+        } else if (STATE.shaderMode === 3) {
+            ctx.globalCompositeOperation = "source-over";
+            const x0 = w * 0.06, spanW = w * 0.88;
+            const cellW = spanW / 32;
+            const barW = Math.max(2, cellW * 0.68);
+            const baseY = h * (STATE.fullscreenOpen ? 0.75 : 0.84);
+            const maxH = h * (STATE.fullscreenOpen ? 0.60 : 0.66);
+            ctx.fillStyle = "rgba(255,255,255,0.16)";
+            ctx.fillRect(x0, baseY, spanW, 1.5);
+            for (let i = 0; i < 32; i++) {
+                const bv = Math.max(0.015, STATE.bars[i] || 0);
+                const pv = Math.max(bv, STATE.peaks[i] || 0);
+                const bx = x0 + i * cellW + (cellW - barW) * 0.5;
+                const bh = bv * maxH;
+                const grad = ctx.createLinearGradient(0, baseY, 0, baseY - maxH);
+                grad.addColorStop(0, rgbCss(c1, 0.95));
+                grad.addColorStop(0.55, rgbCss(c2, 0.95));
+                grad.addColorStop(1, rgbCss(c3, 1.0));
+                ctx.fillStyle = grad;
+                ctx.fillRect(bx, baseY - bh, barW, bh);
+                ctx.fillStyle = "rgba(255,255,255,0.9)";
+                ctx.fillRect(bx, baseY - pv * maxH - 2, barW, 2.5);
+            }
         } else {
             const blobs = [
                 { c: c1, x: 0.28 + 0.22 * Math.sin(t * 0.55), y: 0.36 + 0.20 * Math.cos(t * 0.42), r: 0.65 },
@@ -1883,6 +1961,7 @@
         uniform vec3 u_col1;
         uniform vec3 u_col2;
         uniform vec3 u_col3;
+        uniform sampler2D u_specTex;
 
         float hash21(vec2 p) {
             p = fract(p * vec2(123.34, 456.21));
@@ -2022,6 +2101,80 @@
             return col;
         }
 
+        // MODE 3: AIMP-STYLE 32-BAND FREQUENCY SPECTRUM ANALYZER (Dark backdrop + LED bars + Peak Caps + Mirror)
+        vec3 renderSpectrumBars(vec2 uv) {
+            vec2 st = gl_FragCoord.xy / u_res.xy;
+            // Deep dark studio gradient backdrop with subtle center-bottom beat ambient glow
+            vec3 col = mix(vec3(0.010, 0.012, 0.020), vec3(0.020, 0.023, 0.036), st.y);
+            vec2 glowCenter = vec2(0.5, (u_isBg > 0.5) ? 0.16 : 0.25);
+            vec2 gd = (st - glowCenter) * vec2(1.15, 2.1);
+            float amb = exp(-dot(gd, gd) * 3.8);
+            col += mix(u_col1, u_col3, 0.45) * amb * (0.045 + u_beat * 0.065 * u_react) * u_glow;
+
+            float baseY = (u_isBg > 0.5) ? 0.16 : 0.25;
+            float maxH = (u_isBg > 0.5) ? 0.66 : 0.60;
+            float x0 = 0.06;
+            float x1 = 0.94;
+            float spanX = x1 - x0;
+            float fx = (st.x - x0) / spanX;
+
+            // Thin horizontal baseline
+            if (fx >= -0.01 && fx <= 1.01) {
+                float lineMask = exp(-abs(st.y - baseY) * 520.0);
+                col += mix(u_col1, vec3(1.0), 0.35) * lineMask * 0.42;
+            }
+
+            if (fx >= 0.0 && fx < 1.0) {
+                float scaledX = fx * 32.0;
+                float barIdx = clamp(floor(scaledX), 0.0, 31.0);
+                float cellX = fract(scaledX);
+                float barMask = smoothstep(0.12, 0.19, cellX) * (1.0 - smoothstep(0.81, 0.88, cellX));
+
+                vec4 sp = texture2D(u_specTex, vec2((barIdx + 0.5) / 32.0, 0.5));
+                float barH = max(0.014, sp.r);
+                float peakH = max(barH, sp.g);
+
+                // Bar color gradient: u_col1 (low) -> u_col2 (mid) -> luminous u_col3/white (high)
+                float tintPos = barIdx / 31.0;
+                vec3 lowC = mix(u_col1, u_col2, tintPos * 0.45);
+                vec3 midC = mix(u_col2, u_col3, 0.35 + tintPos * 0.25);
+                vec3 hiC = mix(u_col3, vec3(1.0, 0.98, 1.0), 0.38);
+
+                float segCount = 28.0;
+                float segGap = smoothstep(0.16, 0.26, fract(max(0.0, (st.y - baseY) / maxH) * segCount));
+
+                if (st.y >= baseY && st.y <= baseY + maxH + 0.05) {
+                    float yNorm = (st.y - baseY) / maxH;
+                    vec3 bCol = (yNorm < 0.52) ? mix(lowC, midC, yNorm / 0.52) : mix(midC, hiC, clamp((yNorm - 0.52) / 0.48, 0.0, 1.0));
+
+                    // Soft vertical ambient halo behind active bar
+                    float haloX = exp(-pow((cellX - 0.5) * 2.4, 2.0) * 2.0);
+                    float haloY = smoothstep(barH + 0.10, max(0.0, barH - 0.06), yNorm) * (0.30 + 0.70 * clamp(yNorm / max(0.02, barH), 0.0, 1.0));
+                    col += bCol * haloX * haloY * barH * 0.20 * u_glow;
+
+                    // Crisp segmented LED bar fill
+                    float fillMask = (1.0 - smoothstep(barH - 0.008, barH + 0.008, yNorm)) * barMask * segGap;
+                    col += bCol * fillMask * (0.88 + 0.32 * u_glow) * (0.94 + 0.24 * yNorm);
+
+                    // Floating bright peak-hold cap
+                    float capDist = abs(yNorm - peakH);
+                    float capMask = (1.0 - smoothstep(0.008, 0.017, capDist)) * barMask;
+                    vec3 capCol = mix(u_col3, vec3(1.0, 1.0, 1.0), 0.68);
+                    col += capCol * capMask * (0.95 + 0.40 * u_glow) * smoothstep(0.018, 0.05, peakH);
+                } else if (st.y < baseY) {
+                    // Subtle studio floor mirror reflection below baseline
+                    float refY = (baseY - st.y) / maxH;
+                    float refFade = exp(-refY * 4.2) * 0.24;
+                    float refFill = (1.0 - smoothstep(barH - 0.01, barH + 0.01, refY)) * barMask;
+                    float refSeg = smoothstep(0.16, 0.28, fract(refY * segCount));
+                    vec3 rCol = mix(lowC, midC, clamp(refY * 1.4, 0.0, 1.0));
+                    col += rCol * refFill * refSeg * refFade * (0.75 + 0.30 * u_glow);
+                }
+            }
+
+            return col;
+        }
+
         void main() {
             vec2 uv = (gl_FragCoord.xy * 2.0 - u_res.xy) / min(u_res.x, u_res.y);
             vec3 color = vec3(0.0);
@@ -2030,14 +2183,16 @@
                 color = renderAuroraWaves(uv);
             } else if (u_mode == 1) {
                 color = renderLiquidGradient(uv);
-            } else {
+            } else if (u_mode == 2) {
                 color = renderLightspeedStars(uv);
+            } else {
+                color = renderSpectrumBars(uv);
             }
 
             // Soft filmic tone-mapping + slightly deeper contrast in Live BG so track text stays super legible
-            color = color / (1.0 + color * 0.42);
+            color = color / (1.0 + color * (u_mode == 3 ? 0.24 : 0.42));
             if (u_isBg > 0.5) {
-                color *= 0.80;
+                color *= (u_mode == 3 ? 0.88 : 0.80);
             }
             gl_FragColor = vec4(color, 1.0);
         }
@@ -2151,8 +2306,18 @@
             mode: gl.getUniformLocation(program, "u_mode"),
             col1: gl.getUniformLocation(program, "u_col1"),
             col2: gl.getUniformLocation(program, "u_col2"),
-            col3: gl.getUniformLocation(program, "u_col3")
+            col3: gl.getUniformLocation(program, "u_col3"),
+            specTex: gl.getUniformLocation(program, "u_specTex")
         };
+        specTex = gl.createTexture();
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, specTex);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 32, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, specTexBytes);
+        gl.uniform1i(uniforms.specTex, 0);
         rendererKind = pickedType || "webgl";
         glViewportDirty = true;
         return true;
@@ -2227,7 +2392,7 @@
         }
 
         // Read window.innerWidth/Height (fixed inset:0) so we NEVER force a DOM layout reflow on React hover updates!
-        const baseScale = STATE.shaderMode === 2 ? (STATE.fullscreenOpen ? 0.85 : 0.55) : (STATE.fullscreenOpen ? 0.72 : 0.36);
+        const baseScale = (STATE.shaderMode === 2 || STATE.shaderMode === 3) ? (STATE.fullscreenOpen ? 0.85 : 0.62) : (STATE.fullscreenOpen ? 0.72 : 0.36);
         const w = Math.max(64, Math.floor(window.innerWidth * baseScale));
         const h = Math.max(64, Math.floor(window.innerHeight * baseScale));
         if (canvas.width !== w || canvas.height !== h) {
@@ -2259,6 +2424,11 @@
             gl.uniform3fv(uniforms.col1, STATE.currentColors[0]);
             gl.uniform3fv(uniforms.col2, STATE.currentColors[1]);
             gl.uniform3fv(uniforms.col3, STATE.currentColors[2]);
+            if (STATE.shaderMode === 3 && specTex) {
+                gl.activeTexture(gl.TEXTURE0);
+                gl.bindTexture(gl.TEXTURE_2D, specTex);
+                gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 32, 1, gl.RGBA, gl.UNSIGNED_BYTE, specTexBytes);
+            }
             gl.drawArrays(gl.TRIANGLES, 0, 6);
         } else if (ctx2d) {
             render2DFallback(ctx2d, w, h);
@@ -2420,6 +2590,13 @@
     let sseRateHz = 0;
     let liveAudioTs = 0;
     let liveBass = 0, liveMid = 0, liveHigh = 0, liveBeat = 0;
+    const liveBars = new Float32Array(32);
+    const bars = new Float32Array(32);
+    const peaks = new Float32Array(32);
+    const peakHold = new Float32Array(32);
+    const peakVel = new Float32Array(32);
+    const specTexBytes = new Uint8Array(32 * 4);
+    let specTex = null;
 
     let vsSrc = "", fsSrc = "";
 
@@ -2458,6 +2635,12 @@
                             const nowMs = performance.now();
                             liveBass = b; liveMid = m; liveHigh = h; liveBeat = bt;
                             liveAudioTs = nowMs;
+                            if (arr.length >= 6 && Array.isArray(arr[5]) && arr[5].length >= 32) {
+                                for (let bi = 0; bi < 32; bi++) {
+                                    const bv = Number(arr[5][bi]);
+                                    liveBars[bi] = Number.isFinite(bv) ? Math.max(0, Math.min(1, bv * 0.01)) : 0;
+                                }
+                            }
                             if (!sseConnected) {
                                 sseConnected = true;
                                 postMessage({ type: "sse", connected: true });
@@ -2591,8 +2774,18 @@
             mode: gl.getUniformLocation(program, "u_mode"),
             col1: gl.getUniformLocation(program, "u_col1"),
             col2: gl.getUniformLocation(program, "u_col2"),
-            col3: gl.getUniformLocation(program, "u_col3")
+            col3: gl.getUniformLocation(program, "u_col3"),
+            specTex: gl.getUniformLocation(program, "u_specTex")
         };
+        specTex = gl.createTexture();
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, specTex);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 32, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, specTexBytes);
+        gl.uniform1i(uniforms.specTex, 0);
         glViewportDirty = true;
         return true;
     }
@@ -2691,6 +2884,43 @@
         warpPhase += smoothDt * baseSpeed * (1.0 + bass * 0.42 * react);
         rotPhase  += smoothDt * baseSpeed * 0.20 * (1.0 + beatPulse * 0.25 * react);
 
+        if (st.shaderMode === 3) {
+            const barGain = 0.55 + 0.65 * react;
+            const barAtk = 1.0 - Math.exp(-smoothDt * (22.0 + (1.0 - smooth) * 28.0));
+            const barRel = 1.0 - Math.exp(-smoothDt * (4.5 + (1.0 - smooth) * 11.0));
+            for (let i = 0; i < 32; i++) {
+                let targetVal = 0;
+                if (hasLiveAudio) {
+                    targetVal = liveBars[i] * barGain;
+                } else if (st.isPlaying) {
+                    const x = i / 31.0;
+                    const env = Math.max(0.18, 1.0 - Math.abs(x - 0.35) * 0.85);
+                    const wave = 0.5 + 0.5 * Math.sin(phaseTime * 3.8 + i * 0.55) * Math.cos(warpPhase * 2.1 - i * 0.28);
+                    const bandMix = x < 0.30 ? bass : (x < 0.70 ? mid : high);
+                    targetVal = Math.min(1.0, (0.14 + bandMix * 0.72 + beatPulse * 0.30 * (1.0 - x * 0.6)) * env * (0.65 + 0.35 * wave) * barGain);
+                }
+                if (targetVal > 1.0) targetVal = 1.0;
+                const a = targetVal > bars[i] ? barAtk : barRel;
+                bars[i] += (targetVal - bars[i]) * a;
+                if (bars[i] < 0.002) bars[i] = 0;
+                if (bars[i] >= peaks[i]) {
+                    peaks[i] = bars[i];
+                    peakHold[i] = 0.16;
+                    peakVel[i] = 0.0;
+                } else if (peakHold[i] > 0) {
+                    peakHold[i] -= smoothDt;
+                } else {
+                    peakVel[i] += smoothDt * 2.1;
+                    peaks[i] = Math.max(bars[i], peaks[i] - peakVel[i] * smoothDt);
+                }
+                const o = i * 4;
+                specTexBytes[o] = Math.max(0, Math.min(255, Math.round(bars[i] * 255)));
+                specTexBytes[o + 1] = Math.max(0, Math.min(255, Math.round(peaks[i] * 255)));
+                specTexBytes[o + 2] = 0;
+                specTexBytes[o + 3] = 255;
+            }
+        }
+
         if (st.fullscreenOpen && (now - lastBeatPostTs) >= 50) {
             lastBeatPostTs = now;
             postMessage({ type: "beat", beatPulse: beatPulse });
@@ -2741,7 +2971,7 @@
         }
 
         const drawStart = performance.now();
-        const baseScale = st.shaderMode === 2 ? (st.fullscreenOpen ? 0.85 : 0.55) : (st.fullscreenOpen ? 0.72 : 0.36);
+        const baseScale = (st.shaderMode === 2 || st.shaderMode === 3) ? (st.fullscreenOpen ? 0.85 : 0.62) : (st.fullscreenOpen ? 0.72 : 0.36);
         const w = Math.max(64, Math.floor((st.winW || 1280) * baseScale));
         const h = Math.max(64, Math.floor((st.winH || 720) * baseScale));
         if (curW !== w || curH !== h) {
@@ -2773,6 +3003,11 @@
         gl.uniform3fv(uniforms.col1, currentColors[0]);
         gl.uniform3fv(uniforms.col2, currentColors[1]);
         gl.uniform3fv(uniforms.col3, currentColors[2]);
+        if (st.shaderMode === 3 && specTex) {
+            gl.activeTexture(gl.TEXTURE0);
+            gl.bindTexture(gl.TEXTURE_2D, specTex);
+            gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 32, 1, gl.RGBA, gl.UNSIGNED_BYTE, specTexBytes);
+        }
         gl.drawArrays(gl.TRIANGLES, 0, 6);
 
         const drawMs = performance.now() - drawStart;
@@ -3220,6 +3455,9 @@
                     <button type="button" class="agy-vis-pill agy-mode-btn" data-mode="2">
                         🚀 3. Скорость света (Звёзды)
                     </button>
+                    <button type="button" class="agy-vis-pill agy-mode-btn" data-mode="3">
+                        📊 4. Спектр (AIMP)
+                    </button>
                     <button type="button" class="agy-vis-pill" id="agy-vis-open-settings">
                         ⚙️ Настройки
                     </button>
@@ -3272,10 +3510,11 @@
 
             <div class="agy-slider-row">
                 <div class="agy-slider-label"><span>Режим рисунка (для фона и заставки):</span></div>
-                <div class="agy-st-grid3">
+                <div class="agy-st-grid2">
                     <button type="button" class="agy-shader-btn" data-mode="0">🌌 Аврора</button>
                     <button type="button" class="agy-shader-btn" data-mode="1">🌊 Градиент</button>
                     <button type="button" class="agy-shader-btn" data-mode="2">🚀 Звёзды</button>
+                    <button type="button" class="agy-shader-btn" data-mode="3">📊 Спектр</button>
                 </div>
             </div>
 

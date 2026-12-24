@@ -160,6 +160,8 @@ public static class WasapiBeatAnalyzer {
     private const int AUDCLNT_STREAMFLAGS_LOOPBACK = 0x00020000;
     private const uint AUDCLNT_BUFFERFLAGS_SILENT = 0x2;
     private const int AUDCLNT_E_DEVICE_INVALIDATED = unchecked((int)0x88890004);
+    private const int SPECTRUM_BANDS = 32;
+    private const int FFT_SIZE = 1024;
 
     private static volatile bool _running = false;
     private static volatile bool _live = false;
@@ -172,9 +174,52 @@ public static class WasapiBeatAnalyzer {
     private static float _mid = 0f;
     private static float _high = 0f;
     private static float _beat = 0f;
+    private static readonly byte[] _bars = new byte[SPECTRUM_BANDS];
     private static uint _targetPid = 0;
     private static string _mode = "idle";
     private static string _lastError = "";
+
+    private static void ComputeFft(double[] re, double[] im) {
+        int n = re.Length;
+        int j = 0;
+        for (int i = 1; i < n; i++) {
+            int bit = n >> 1;
+            while ((j & bit) != 0) {
+                j ^= bit;
+                bit >>= 1;
+            }
+            j ^= bit;
+            if (i < j) {
+                double tr = re[i]; re[i] = re[j]; re[j] = tr;
+                double ti = im[i]; im[i] = im[j]; im[j] = ti;
+            }
+        }
+        for (int len = 2; len <= n; len <<= 1) {
+            double ang = -2.0 * Math.PI / len;
+            double wlenRe = Math.Cos(ang);
+            double wlenIm = Math.Sin(ang);
+            int half = len >> 1;
+            for (int i = 0; i < n; i += len) {
+                double wRe = 1.0;
+                double wIm = 0.0;
+                for (int k = 0; k < half; k++) {
+                    int uIdx = i + k;
+                    int vIdx = uIdx + half;
+                    double uRe = re[uIdx];
+                    double uIm = im[uIdx];
+                    double vRe = re[vIdx] * wRe - im[vIdx] * wIm;
+                    double vIm = re[vIdx] * wIm + im[vIdx] * wRe;
+                    re[uIdx] = uRe + vRe;
+                    im[uIdx] = uIm + vIm;
+                    re[vIdx] = uRe - vRe;
+                    im[vIdx] = uIm - vIm;
+                    double nextRe = wRe * wlenRe - wIm * wlenIm;
+                    wIm = wRe * wlenIm + wIm * wlenRe;
+                    wRe = nextRe;
+                }
+            }
+        }
+    }
 
     private static uint FindRootSpotifyPid() {
         List<uint[]> entries = new List<uint[]>();
@@ -307,12 +352,19 @@ public static class WasapiBeatAnalyzer {
     }
 
     public static void GetSnapshot(out float bass, out float mid, out float high, out float beat, out bool live) {
+        GetSnapshot(out bass, out mid, out high, out beat, out live, null);
+    }
+
+    public static void GetSnapshot(out float bass, out float mid, out float high, out float beat, out bool live, byte[] barsOut) {
         lock (_lock) {
             bass = _bass;
             mid = _mid;
             high = _high;
             beat = _beat;
             live = _live;
+            if (barsOut != null && barsOut.Length >= SPECTRUM_BANDS) {
+                for (int i = 0; i < SPECTRUM_BANDS; i++) barsOut[i] = _bars[i];
+            }
         }
     }
 
@@ -322,14 +374,23 @@ public static class WasapiBeatAnalyzer {
         bool lv;
         uint pid;
         string mode, err;
+        byte[] barsCopy = new byte[SPECTRUM_BANDS];
         lock (_lock) {
             b = _bass; m = _mid; h = _high; bt = _beat; lv = _live;
             pid = _targetPid; mode = _mode; err = _lastError;
+            for (int i = 0; i < SPECTRUM_BANDS; i++) barsCopy[i] = _bars[i];
         }
         CultureInfo inv = CultureInfo.InvariantCulture;
-        return string.Format(inv,
-            "{{\"live\":{0},\"mode\":\"{1}\",\"targetPid\":{2},\"error\":\"{3}\",\"bass\":{4:0.000},\"mid\":{5:0.000},\"high\":{6:0.000},\"beat\":{7:0.000}}}",
-            lv ? "true" : "false", JsonEscape(mode), pid, JsonEscape(err), b, m, h, bt);
+        StringBuilder sb = new StringBuilder(280);
+        sb.Append(string.Format(inv,
+            "{{\"live\":{0},\"mode\":\"{1}\",\"targetPid\":{2},\"error\":\"{3}\",\"bass\":{4:0.000},\"mid\":{5:0.000},\"high\":{6:0.000},\"beat\":{7:0.000},\"bars\":[",
+            lv ? "true" : "false", JsonEscape(mode), pid, JsonEscape(err), b, m, h, bt));
+        for (int i = 0; i < SPECTRUM_BANDS; i++) {
+            if (i > 0) sb.Append(',');
+            sb.Append(barsCopy[i].ToString(inv));
+        }
+        sb.Append("]}");
+        return sb.ToString();
     }
 
     public static string GetLastError() {
@@ -343,6 +404,7 @@ public static class WasapiBeatAnalyzer {
             _high = 0f;
             _beat = 0f;
             _live = false;
+            for (int i = 0; i < SPECTRUM_BANDS; i++) _bars[i] = 0;
         }
     }
 
@@ -483,6 +545,28 @@ public static class WasapiBeatAnalyzer {
                 double beatHold = 0.0;
                 long lastKickTicks = 0;
 
+                // Zero-GC 1024-pt Radix-2 FFT buffers for 32-band AIMP spectrum analyzer
+                double[] ring = new double[FFT_SIZE];
+                int ringPos = 0;
+                double[] hann = new double[FFT_SIZE];
+                for (int k = 0; k < FFT_SIZE; k++) {
+                    hann[k] = 0.5 * (1.0 - Math.Cos(2.0 * Math.PI * k / (FFT_SIZE - 1)));
+                }
+                double[] fftRe = new double[FFT_SIZE];
+                double[] fftIm = new double[FFT_SIZE];
+                double[] bandF0 = new double[SPECTRUM_BANDS];
+                double[] bandF1 = new double[SPECTRUM_BANDS];
+                double[] bandTilt = new double[SPECTRUM_BANDS];
+                double[] rawBand = new double[SPECTRUM_BANDS];
+                double[] bandSmooth = new double[SPECTRUM_BANDS];
+                double binHz = (double)sampleRate / FFT_SIZE;
+                for (int b = 0; b < SPECTRUM_BANDS; b++) {
+                    bandF0[b] = 45.0 * Math.Pow(16000.0 / 45.0, (double)b / SPECTRUM_BANDS);
+                    bandF1[b] = 45.0 * Math.Pow(16000.0 / 45.0, (double)(b + 1) / SPECTRUM_BANDS);
+                    bandTilt[b] = 1.0 + Math.Pow((double)b / (SPECTRUM_BANDS - 1), 1.15) * 3.8;
+                }
+                double specRef = 0.08;
+
                 while (ShouldCapture()) {
                     long loopNowTicks = DateTime.UtcNow.Ticks;
                     if (loopNowTicks - lastPidCheckTicks > 20000000L) {
@@ -510,6 +594,11 @@ public static class WasapiBeatAnalyzer {
                             _mid *= 0.85f; if (_mid < 0.002f) _mid = 0f;
                             _high *= 0.85f; if (_high < 0.002f) _high = 0f;
                             _beat = (float)Math.Max(0.0, Math.Min(1.0, beatEnv));
+                            for (int b = 0; b < SPECTRUM_BANDS; b++) {
+                                bandSmooth[b] *= 0.84;
+                                if (bandSmooth[b] < 0.004) bandSmooth[b] = 0.0;
+                                _bars[b] = (byte)Math.Max(0, Math.Min(100, (int)Math.Round(bandSmooth[b] * 100.0)));
+                            }
                         }
                         Thread.Sleep(5);
                         continue;
@@ -565,6 +654,10 @@ public static class WasapiBeatAnalyzer {
                             // DC block
                             dcState += lpDcAlpha * (mono - dcState);
                             double x = mono - dcState;
+
+                            // Feed circular FFT buffer
+                            ring[ringPos] = x;
+                            ringPos = (ringPos + 1) & (FFT_SIZE - 1);
 
                             // 2-stage low-pass (~140 Hz) for kick/bass
                             b1State += lpBassAlpha * (x - b1State);
@@ -630,12 +723,67 @@ public static class WasapiBeatAnalyzer {
                                     normHigh = 0.0;
                                 }
 
+                                // Compute 32-band logarithmic FFT spectrum
+                                double halfN = FFT_SIZE * 0.5;
+                                for (int k = 0; k < FFT_SIZE; k++) {
+                                    fftRe[k] = ring[(ringPos + k) & (FFT_SIZE - 1)] * hann[k];
+                                    fftIm[k] = 0.0;
+                                }
+                                ComputeFft(fftRe, fftIm);
+
+                                double frameMaxMag = 0.0;
+                                for (int b = 0; b < SPECTRUM_BANDS; b++) {
+                                    double fLoBin = bandF0[b] / binHz;
+                                    double fHiBin = bandF1[b] / binHz;
+                                    double mag = 0.0;
+                                    if (fHiBin - fLoBin < 1.2) {
+                                        double fc = 0.5 * (fLoBin + fHiBin);
+                                        int i0 = (int)Math.Floor(fc);
+                                        if (i0 < 1) i0 = 1;
+                                        if (i0 > (FFT_SIZE / 2 - 2)) i0 = FFT_SIZE / 2 - 2;
+                                        double frac = Math.Max(0.0, Math.Min(1.0, fc - i0));
+                                        double m0 = Math.Sqrt(fftRe[i0] * fftRe[i0] + fftIm[i0] * fftIm[i0]) / halfN;
+                                        double m1 = Math.Sqrt(fftRe[i0 + 1] * fftRe[i0 + 1] + fftIm[i0 + 1] * fftIm[i0 + 1]) / halfN;
+                                        mag = m0 + (m1 - m0) * frac;
+                                    } else {
+                                        int lo = Math.Max(1, (int)Math.Floor(fLoBin));
+                                        int hi = Math.Min(FFT_SIZE / 2 - 1, (int)Math.Ceiling(fHiBin));
+                                        double sumSq = 0.0;
+                                        int cnt = 0;
+                                        for (int bi = lo; bi <= hi; bi++) {
+                                            double rr = fftRe[bi];
+                                            double ii = fftIm[bi];
+                                            sumSq += (rr * rr + ii * ii);
+                                            cnt++;
+                                        }
+                                        mag = (cnt > 0) ? (Math.Sqrt(sumSq / cnt) / halfN) : 0.0;
+                                    }
+                                    double val = mag * bandTilt[b];
+                                    rawBand[b] = val;
+                                    if (val > frameMaxMag) frameMaxMag = val;
+                                }
+                                specRef = Math.Max(0.030, Math.Max(frameMaxMag, specRef * 0.994));
+
+                                bool silentFrame = (bassRms < 0.001 && midRms < 0.001);
+                                double logDenom = Math.Log(8.5);
+                                for (int b = 0; b < SPECTRUM_BANDS; b++) {
+                                    double norm = silentFrame ? 0.0 : (Math.Log(1.0 + (rawBand[b] / specRef) * 7.5) / logDenom);
+                                    if (norm < 0.0) norm = 0.0;
+                                    if (norm > 1.0) norm = 1.0;
+                                    double alpha = (norm > bandSmooth[b]) ? 0.62 : 0.28;
+                                    bandSmooth[b] += (norm - bandSmooth[b]) * alpha;
+                                    if (bandSmooth[b] < 0.004) bandSmooth[b] = 0.0;
+                                }
+
                                 lock (_lock) {
                                     _live = true;
                                     _bass = (float)normBass;
                                     _mid = (float)normMid;
                                     _high = (float)normHigh;
                                     _beat = (float)Math.Max(0.0, Math.Min(1.0, outBeat));
+                                    for (int b = 0; b < SPECTRUM_BANDS; b++) {
+                                        _bars[b] = (byte)Math.Max(0, Math.Min(100, (int)Math.Round(bandSmooth[b] * 100.0)));
+                                    }
                                 }
                             }
                         }
@@ -846,6 +994,8 @@ public static class LocalBridgeServer {
                     Stopwatch sw = Stopwatch.StartNew();
                     double nextSendMs = sw.Elapsed.TotalMilliseconds;
                     const double intervalMs = 16.6667;
+                    byte[] barsBuf = new byte[32];
+                    StringBuilder sb = new StringBuilder(220);
                     while (_running) {
                         if (Cs2Running) {
                             byte[] endMsg = Encoding.ASCII.GetBytes("data: [0,0,0,0,1]\n\n");
@@ -855,9 +1005,15 @@ public static class LocalBridgeServer {
                         }
                         float b, m, h, bt;
                         bool lv;
-                        WasapiBeatAnalyzer.GetSnapshot(out b, out m, out h, out bt, out lv);
-                        string line = string.Format(inv, "data: [{0:0.000},{1:0.000},{2:0.000},{3:0.000},0]\n\n", b, m, h, bt);
-                        byte[] lineBytes = Encoding.ASCII.GetBytes(line);
+                        WasapiBeatAnalyzer.GetSnapshot(out b, out m, out h, out bt, out lv, barsBuf);
+                        sb.Length = 0;
+                        sb.Append(string.Format(inv, "data: [{0:0.000},{1:0.000},{2:0.000},{3:0.000},0,[", b, m, h, bt));
+                        for (int bi = 0; bi < 32; bi++) {
+                            if (bi > 0) sb.Append(',');
+                            sb.Append(barsBuf[bi].ToString(inv));
+                        }
+                        sb.Append("]]\n\n");
+                        byte[] lineBytes = Encoding.ASCII.GetBytes(sb.ToString());
                         stream.Write(lineBytes, 0, lineBytes.Length);
                         stream.Flush();
 
