@@ -9,6 +9,26 @@
     }
 
     // =========================================================================
+    // PLATFORM DETECTION (macOS isolation)
+    // =========================================================================
+    const IS_MACOS = /Mac|Darwin/i.test(navigator.platform || navigator.userAgent || "")
+        || document.documentElement.classList.contains("spotify__os--is-macos");
+    if (IS_MACOS && document.body) {
+        document.body.classList.add("agy-mac");
+    }
+
+    const CAN_OFFSCREEN_WORKER = !IS_MACOS
+        && typeof Worker !== "undefined"
+        && typeof Blob !== "undefined"
+        && typeof URL !== "undefined"
+        && typeof HTMLCanvasElement !== "undefined"
+        && typeof HTMLCanvasElement.prototype.transferControlToOffscreen === "function";
+    let visWorker = null;
+    let visWorkerUrl = null;
+    let usingWorker = false;
+    let fullscreenUiTimer = null;
+
+    // =========================================================================
     // USER CUSTOMIZABLE SETTINGS (PERSISTED IN LOCALSTORAGE)
     // =========================================================================
     const DEFAULT_CONFIG = {
@@ -19,7 +39,7 @@
         zoomPulse: 0.12,        // 0.00 .. 1.00
         glowIntensity: 1.00,    // 0.40 .. 1.70
         fgTransparency: 0.62,   // 0.15 .. 0.92 (Higher = more transparent glass panels)
-        bgFpsCap: 30,           // Clean divisor of 60Hz/120Hz/240Hz -> zero frame-pacing judder!
+        bgFpsCap: IS_MACOS ? 30 : 60, // Smooth 60 FPS on Windows desktop GPU, 30 FPS default on macOS
         paletteMode: "auto",    // "auto", "cyber", "aurora", "sunset", "ocean"
         showTrackCard: true,
         autoHideHud: true,
@@ -31,12 +51,19 @@
         savedCfg = JSON.parse(localStorage.getItem("agy_vis_config_v6") || localStorage.getItem("agy_vis_config_v5") || "{}");
     } catch (_) {}
     const CFG = Object.assign({}, DEFAULT_CONFIG, savedCfg);
-    if (!CFG.bgFpsCap || CFG.bgFpsCap > 60) CFG.bgFpsCap = 30;
+    const maxFps = IS_MACOS ? 60 : 120;
+    if (!CFG.bgFpsCap || CFG.bgFpsCap > maxFps) CFG.bgFpsCap = IS_MACOS ? 30 : 60;
     if (CFG.fgTransparency > 0.92) CFG.fgTransparency = 0.62;
 
     function saveConfig() {
         localStorage.setItem("agy_vis_config_v6", JSON.stringify(CFG));
         localStorage.setItem("agy_live_bg", String(CFG.liveBgEnabled));
+    }
+
+    if (!IS_MACOS && !savedCfg.bgFpsV2 && CFG.bgFpsCap <= 30) {
+        CFG.bgFpsCap = 60;
+        CFG.bgFpsV2 = true;
+        saveConfig();
     }
 
     const PRESETS = {
@@ -102,7 +129,7 @@
         rotPhase: 0.0,
         lastDrawTime: 0,
         lastStepTime: 0,
-        smoothedDt: 1.0 / 30.0,
+        smoothedDt: 1.0 / (IS_MACOS ? 30.0 : 60.0),
         lastBadgeText: "",
         targetColors: [
             [0.08, 0.92, 0.65],
@@ -124,8 +151,21 @@
         liveBeat: 0,
         sseConnected: false,
         sseSource: null,
-        sseRetryTimer: null
+        sseRetryTimer: null,
+        sseMsgCount: 0,
+        sseWindowStart: 0,
+        sseRateHz: 0,
+        isPlaying: false,
+        lastPlayCheckTs: 0
     };
+
+    function getCachedIsPlaying(now) {
+        if (!STATE.lastPlayCheckTs || (now - STATE.lastPlayCheckTs) >= 400) {
+            STATE.lastPlayCheckTs = now;
+            STATE.isPlaying = !!(Spicetify.Player.isPlaying && Spicetify.Player.isPlaying());
+        }
+        return STATE.isPlaying;
+    }
 
     function stopAudioStream() {
         if (STATE.sseRetryTimer) {
@@ -162,12 +202,25 @@
                         const bt = Number(arr[3]);
                         const cs2 = Number(arr[4]);
                         if (Number.isFinite(b) && Number.isFinite(m) && Number.isFinite(h) && Number.isFinite(bt)) {
+                            const nowMs = performance.now();
                             STATE.liveBass = b;
                             STATE.liveMid = m;
                             STATE.liveHigh = h;
                             STATE.liveBeat = bt;
-                            STATE.liveAudioTs = performance.now();
+                            STATE.liveAudioTs = nowMs;
                             STATE.sseConnected = true;
+                            if (!STATE.sseWindowStart) {
+                                STATE.sseWindowStart = nowMs;
+                                STATE.sseMsgCount = 1;
+                            } else {
+                                STATE.sseMsgCount++;
+                                const span = nowMs - STATE.sseWindowStart;
+                                if (span >= 1000) {
+                                    STATE.sseRateHz = Number(((STATE.sseMsgCount * 1000) / span).toFixed(1));
+                                    STATE.sseWindowStart = nowMs;
+                                    STATE.sseMsgCount = 0;
+                                }
+                            }
                         }
                         if (cs2 === 1 && !STATE.cs2Detected) {
                             STATE.cs2Detected = true;
@@ -208,12 +261,6 @@
 
     function isAnyVisualActive() {
         return (STATE.fullscreenOpen || STATE.liveBgOpen) && !STATE.gameMode;
-    }
-
-    const IS_MACOS = /Mac|Darwin/i.test(navigator.platform || navigator.userAgent || "")
-        || document.documentElement.classList.contains("spotify__os--is-macos");
-    if (IS_MACOS && document.body) {
-        document.body.classList.add("agy-mac");
     }
 
     // =========================================================================
@@ -1468,6 +1515,7 @@
     function applyTargetPalette(seedStr) {
         if (CFG.paletteMode !== "auto" && FIXED_PALETTES[CFG.paletteMode]) {
             STATE.targetColors = FIXED_PALETTES[CFG.paletteMode];
+            syncWorkerPalette();
             return;
         }
         const s = seedStr || "spotify";
@@ -1485,6 +1533,7 @@
             hslToRgb(hue2, 0.82, 0.50),
             hslToRgb(hue3, 0.88, 0.56)
         ];
+        syncWorkerPalette();
     }
 
     function hslToRgb(h, s, l) {
@@ -1502,11 +1551,12 @@
     }
 
     function stepSmoothAudioAndPhase(dt) {
-        const safeDt = Number.isFinite(dt) ? Math.min(0.06, Math.max(0.005, dt)) : (1.0 / 30.0);
-        if (!Number.isFinite(STATE.smoothedDt)) STATE.smoothedDt = 1.0 / 30.0;
+        const defaultDt = 1.0 / (IS_MACOS ? 30.0 : 60.0);
+        const safeDt = Number.isFinite(dt) ? Math.min(0.05, Math.max(0.004, dt)) : defaultDt;
+        if (!Number.isFinite(STATE.smoothedDt)) STATE.smoothedDt = defaultDt;
         // Low-pass filter frame delta so occasional OS timer jitter never causes stutters
-        STATE.smoothedDt += (safeDt - STATE.smoothedDt) * 0.2;
-        const smoothDt = Number.isFinite(STATE.smoothedDt) ? STATE.smoothedDt : (1.0 / 30.0);
+        STATE.smoothedDt += (safeDt - STATE.smoothedDt) * 0.16;
+        const smoothDt = Number.isFinite(STATE.smoothedDt) ? STATE.smoothedDt : defaultDt;
 
         const isPlaying = Spicetify.Player.isPlaying && Spicetify.Player.isPlaying();
         const rawProg = Spicetify.Player.getProgress ? Number(Spicetify.Player.getProgress()) : 0;
@@ -1572,8 +1622,10 @@
         }
 
         const smooth = Math.min(0.985, Math.max(0.15, Number.isFinite(CFG.smoothness) ? CFG.smoothness : 0.94));
-        const attackAlpha = Math.min(1.0, 0.58 + (1.0 - smooth) * 0.40);
-        const releaseAlpha = 1.0 - Math.pow(smooth, smoothDt * 60.0 * 0.36);
+        const attackRate = 18.0 + (1.0 - smooth) * 24.0;
+        const attackAlpha = 1.0 - Math.exp(-smoothDt * attackRate);
+        const releaseRate = 2.8 + (1.0 - smooth) * 9.5;
+        const releaseAlpha = 1.0 - Math.exp(-smoothDt * releaseRate);
         const follow = (cur, raw) => cur + (raw - cur) * (raw > cur ? attackAlpha : releaseAlpha);
 
         if (!Number.isFinite(STATE.bass)) STATE.bass = 0;
@@ -1600,7 +1652,7 @@
         const baseSpeed = Number.isFinite(CFG.flowSpeed) ? CFG.flowSpeed : 0.55;
         const react = Number.isFinite(CFG.beatReactivity) ? CFG.beatReactivity : 0.55;
         STATE.phaseTime += smoothDt * baseSpeed * (1.0 + STATE.mid * 0.35 * react);
-        STATE.warpPhase += smoothDt * baseSpeed * (1.0 + STATE.bass * 0.65 * react);
+        STATE.warpPhase += smoothDt * baseSpeed * (1.0 + STATE.bass * 0.42 * react);
         STATE.rotPhase  += smoothDt * baseSpeed * 0.20 * (1.0 + STATE.beatPulse * 0.25 * react);
 
         if (!Number.isFinite(STATE.bass)) STATE.bass = 0;
@@ -1637,9 +1689,12 @@
     let program = null;
     let uniforms = {};
     let rendererKind = "none";
-    let diagSent = false;
     let framesDrawn = 0;
     let lastGlDiag = {};
+    let frameDeltas = [];
+    let lastDiagCenterPixel = [0, 0, 0, 0];
+    let lastDiagGlErr = 0;
+    let glViewportDirty = true;
     const boundCanvasEvents = new WeakSet();
 
     function rgbCss(c, a) {
@@ -1685,15 +1740,23 @@
         return !!ctx2d;
     }
 
-    function sendDiagOnce(canvas, centerPixel, glErr) {
-        if (diagSent) return;
-        diagSent = true;
+    function sendDiag(canvas, centerPixel, glErr, stage, targetFps) {
         try {
             const overlay = document.getElementById("agy-visualizer-overlay");
             const mainEl = document.getElementById("main");
             const topEl = document.querySelector(".Root__top-container");
             const rect = canvas ? canvas.getBoundingClientRect() : { x: 0, y: 0, width: 0, height: 0 };
+            let avgFrameMs = 0, p95FrameMs = 0, maxFrameMs = 0, actualFps = 0;
+            if (frameDeltas.length > 0) {
+                const sorted = frameDeltas.slice().sort((a, b) => a - b);
+                const sum = sorted.reduce((acc, v) => acc + v, 0);
+                avgFrameMs = sum / sorted.length;
+                p95FrameMs = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))];
+                maxFrameMs = sorted[sorted.length - 1];
+                actualFps = avgFrameMs > 0 ? 1000.0 / avgFrameMs : 0;
+            }
             const payload = {
+                stage,
                 rendererKind,
                 lastGlDiag,
                 isContextLost: !!(gl && gl.isContextLost && gl.isContextLost()),
@@ -1712,7 +1775,15 @@
                 centerPixel,
                 glErr,
                 framesDrawn,
+                targetFps: targetFps || 0,
+                bgFpsCap: CFG.bgFpsCap,
+                windowFocused: STATE.windowFocused,
+                actualFps: Number(actualFps.toFixed(1)),
+                avgFrameMs: Number(avgFrameMs.toFixed(2)),
+                p95FrameMs: Number(p95FrameMs.toFixed(2)),
+                maxFrameMs: Number(maxFrameMs.toFixed(2)),
                 sseConnected: STATE.sseConnected,
+                sseRateHz: STATE.sseRateHz,
                 liveAudioActive: (performance.now() - STATE.liveAudioTs) < 600,
                 beatsCount: STATE.beats ? STATE.beats.length : 0
             };
@@ -1829,19 +1900,19 @@
                 float fi = float(i);
                 float freq = 1.6 + fi * 0.55;
                 float speed = t * (0.65 + fi * 0.18) + fi * 1.9;
-                float amp = (0.28 + 0.09 * fi) * (1.0 + u_bass * 0.45 * u_react + u_mid * 0.25 * u_react);
+                float amp = (0.28 + 0.09 * fi) * (1.0 + u_bass * 0.28 * u_react + u_mid * 0.16 * u_react);
                 float wave = sin(p.x * freq + speed) * amp
                            + cos(p.x * (freq * 1.7) - u_warpPhase * 0.55 + fi) * (amp * 0.42);
                 float offsetY = (fi - 1.5) * 0.34;
                 float d = abs(p.y - offsetY - wave);
 
-                float ribbon = exp(-d * max(1.6, 4.2 - u_beat * 1.45 * u_react)) * (0.52 + u_beat * 0.35 * u_react);
+                float ribbon = exp(-d * max(1.7, 4.2 - u_beat * 1.35 * u_react)) * (0.52 + u_beat * 0.35 * u_react);
                 float core = (0.022 + 0.016 * u_beat * u_react) / (d * d + 0.026);
 
                 vec3 c = mix(u_col1, u_col2, 0.5 + 0.5 * sin(p.x * 0.8 + fi * 1.4 + t * 0.3 + u_mid * 0.9 * u_react));
                 c = mix(c, u_col3, fi / 3.0);
 
-                col += c * (ribbon + core * 0.45) * (0.45 + 0.35 * u_glow) * (1.0 + u_beat * 0.38 * u_react);
+                col += c * (ribbon + core * 0.45) * (0.45 + 0.35 * u_glow) * (1.0 + u_beat * 0.42 * u_react);
             }
 
             float vig = 1.0 - 0.25 * dot(uv * 0.65, uv * 0.65);
@@ -1984,7 +2055,7 @@
             antialias: false,
             depth: false,
             stencil: false,
-            preserveDrawingBuffer: true
+            preserveDrawingBuffer: false
         };
         const candidates = [
             ["webgl", Object.assign({}, baseOpts, { powerPreference: IS_MACOS ? "low-power" : "default" })],
@@ -2083,6 +2154,7 @@
             col3: gl.getUniformLocation(program, "u_col3")
         };
         rendererKind = pickedType || "webgl";
+        glViewportDirty = true;
         return true;
     }
 
@@ -2091,17 +2163,17 @@
             stopRenderLoop();
             return;
         }
-        if (STATE.fullscreenOpen || targetFps >= 55) {
+        if ((IS_MACOS && targetFps >= 55) || targetFps >= 115) {
             STATE.rafId = requestAnimationFrame(renderLoop);
         } else {
-            // Avoid 240Hz empty rAF wakeups in Live BG mode: anchor sleep to STATE.lastDrawTime
+            // Anchored setTimeout avoids 240Hz empty rAF wakeups; 1ms precision is active via Guard timeBeginPeriod(1) during SSE
             const minFrameInterval = 1000.0 / targetFps;
             const nextDue = STATE.lastDrawTime > 0 ? (STATE.lastDrawTime + minFrameInterval) : (performance.now() + minFrameInterval);
             const remainMs = nextDue - performance.now();
             if (remainMs <= 4.5) {
                 STATE.rafId = requestAnimationFrame(renderLoop);
             } else {
-                const waitMs = Math.max(2, Math.floor(remainMs - 3.5));
+                const waitMs = Math.max(1, Math.floor(remainMs - 4.5));
                 STATE.timerId = setTimeout(() => {
                     STATE.timerId = null;
                     if (isAnyVisualActive() && !document.hidden) {
@@ -2119,17 +2191,20 @@
             return;
         }
 
-        const isPlaying = Spicetify.Player.isPlaying && Spicetify.Player.isPlaying();
-        let targetFps = STATE.fullscreenOpen ? 60 : (CFG.bgFpsCap || 30);
+        const isPlaying = getCachedIsPlaying(now);
+        const hasActiveLiveAudio = ((now - STATE.liveAudioTs) < 600) && (STATE.liveBeat > 0.02 || STATE.liveBass > 0.02);
+        const defaultCap = IS_MACOS ? 30 : 60;
+        let targetFps = STATE.fullscreenOpen ? Math.max(60, CFG.bgFpsCap || 60) : (CFG.bgFpsCap || defaultCap);
         if (!STATE.windowFocused && !STATE.fullscreenOpen) {
-            targetFps = 12;
-        } else if (!isPlaying && !STATE.fullscreenOpen) {
-            targetFps = 15;
+            targetFps = IS_MACOS ? 12 : Math.min(targetFps, 30);
+        } else if (!isPlaying && !hasActiveLiveAudio && !STATE.fullscreenOpen) {
+            targetFps = IS_MACOS ? 15 : Math.min(targetFps, 30);
         }
 
         const minFrameInterval = 1000.0 / targetFps;
+        const tolerance = Math.min(1.5, minFrameInterval * 0.16);
         const elapsedMs = now - STATE.lastDrawTime;
-        if (elapsedMs + 1.5 < minFrameInterval) {
+        if (elapsedMs + tolerance < minFrameInterval) {
             STATE.rafId = requestAnimationFrame(renderLoop);
             return;
         }
@@ -2140,13 +2215,14 @@
             STATE.lastDrawTime += minFrameInterval;
         }
 
-        const stepDt = STATE.lastStepTime ? Math.min(0.06, Math.max(0.005, (now - STATE.lastStepTime) * 0.001)) : (1.0 / targetFps);
+        const rawFrameMs = STATE.lastStepTime ? (now - STATE.lastStepTime) : (1000.0 / targetFps);
+        const stepDt = STATE.lastStepTime ? Math.min(0.05, Math.max(0.004, rawFrameMs * 0.001)) : (1.0 / targetFps);
         STATE.lastStepTime = now;
 
         const canvas = document.getElementById("agy-webgl-canvas");
         if (!canvas) return;
         if (!gl && !ctx2d && !initWebGL(canvas)) {
-            sendDiagOnce(canvas, [0, 0, 0, 0], -1);
+            sendDiag(canvas, [0, 0, 0, 0], -1, "init-fail", targetFps);
             return;
         }
 
@@ -2157,13 +2233,16 @@
         if (canvas.width !== w || canvas.height !== h) {
             canvas.width = w;
             canvas.height = h;
-            if (gl) gl.viewport(0, 0, w, h);
+            glViewportDirty = true;
         }
 
         stepSmoothAudioAndPhase(stepDt);
 
         if (gl) {
-            gl.viewport(0, 0, w, h);
+            if (glViewportDirty) {
+                gl.viewport(0, 0, w, h);
+                glViewportDirty = false;
+            }
             gl.uniform2f(uniforms.res, w, h);
             gl.uniform1f(uniforms.phase, STATE.phaseTime);
             gl.uniform1f(uniforms.warpPhase, STATE.warpPhase);
@@ -2186,7 +2265,10 @@
         }
 
         framesDrawn++;
-        if (!diagSent && framesDrawn === 20) {
+        if (((framesDrawn > 20 && framesDrawn <= 110) || (framesDrawn > 110 && framesDrawn <= 240)) && rawFrameMs > 0 && rawFrameMs < 250) {
+            frameDeltas.push(rawFrameMs);
+        }
+        if (framesDrawn === 20) {
             let centerPixel = [0, 0, 0, 0];
             let glErr = 0;
             try {
@@ -2200,7 +2282,9 @@
                     centerPixel = [img[0], img[1], img[2], img[3]];
                 }
             } catch (_) {}
-            sendDiagOnce(canvas, centerPixel, glErr);
+            lastDiagCenterPixel = centerPixel;
+            lastDiagGlErr = glErr;
+            sendDiag(canvas, centerPixel, glErr, "frame-20", targetFps);
             if (gl && (centerPixel[0] + centerPixel[1] + centerPixel[2] === 0) && glErr !== 0) {
                 if (switchTo2DFallback(canvas)) {
                     const c2 = document.getElementById("agy-webgl-canvas");
@@ -2211,8 +2295,709 @@
                     }
                 }
             }
+        } else if (framesDrawn === 110) {
+            sendDiag(canvas, lastDiagCenterPixel, lastDiagGlErr, "frame-110", targetFps);
+            frameDeltas = [];
+        } else if (framesDrawn === 240) {
+            sendDiag(canvas, lastDiagCenterPixel, lastDiagGlErr, "frame-240", targetFps);
         }
         scheduleNextFrame(targetFps);
+    }
+
+    // =========================================================================
+    // OFFSCREENCANVAS DEDICATED WORKER ENGINE (WINDOWS — BYPASSES BLINK MAIN THREAD)
+    // =========================================================================
+    function updateBeatBadge() {
+        if (!STATE.fullscreenOpen) return;
+        const badgeEl = document.getElementById("agy-beat-badge");
+        if (!badgeEl) return;
+        const nextBadge = `BPM: ${STATE.tempo} • Плавность: ${Math.round(CFG.smoothness * 100)}% • Скорость: ${CFG.flowSpeed.toFixed(2)}x`;
+        if (STATE.lastBadgeText !== nextBadge) {
+            STATE.lastBadgeText = nextBadge;
+            badgeEl.textContent = nextBadge;
+        }
+    }
+
+    function syncFullscreenUiTimer() {
+        if (usingWorker && STATE.fullscreenOpen && !STATE.gameMode) {
+            updatePlayerTransportUI();
+            updateBeatBadge();
+            if (!fullscreenUiTimer) {
+                fullscreenUiTimer = setInterval(() => {
+                    if (!STATE.fullscreenOpen || STATE.gameMode) {
+                        clearInterval(fullscreenUiTimer);
+                        fullscreenUiTimer = null;
+                        return;
+                    }
+                    updatePlayerTransportUI();
+                    updateBeatBadge();
+                }, 250);
+            }
+        } else if (fullscreenUiTimer) {
+            clearInterval(fullscreenUiTimer);
+            fullscreenUiTimer = null;
+        }
+    }
+
+    function syncWorkerConfig() {
+        if (!usingWorker || !visWorker) return;
+        visWorker.postMessage({
+            type: "config",
+            config: {
+                smoothness: CFG.smoothness,
+                flowSpeed: CFG.flowSpeed,
+                beatReactivity: CFG.beatReactivity,
+                zoomPulse: CFG.zoomPulse,
+                glowIntensity: CFG.glowIntensity,
+                bgFpsCap: CFG.bgFpsCap
+            }
+        });
+    }
+
+    function syncWorkerPalette() {
+        if (!usingWorker || !visWorker) return;
+        visWorker.postMessage({
+            type: "palette",
+            targetColors: STATE.targetColors.map((c) => [c[0], c[1], c[2]])
+        });
+    }
+
+    function syncWorkerState() {
+        if (!usingWorker || !visWorker) return;
+        syncFullscreenUiTimer();
+        visWorker.postMessage({
+            type: "state",
+            state: {
+                active: isAnyVisualActive(),
+                fullscreenOpen: STATE.fullscreenOpen,
+                liveBgOpen: STATE.liveBgOpen,
+                gameMode: STATE.gameMode,
+                shaderMode: STATE.shaderMode,
+                windowFocused: STATE.windowFocused,
+                isPlaying: STATE.isPlaying,
+                hidden: !!document.hidden,
+                winW: window.innerWidth,
+                winH: window.innerHeight,
+                tempo: STATE.tempo
+            }
+        });
+    }
+
+    function createVisWorkerSource() {
+        return `
+(function() {
+    let canvas = null;
+    let gl = null;
+    let program = null;
+    let uniforms = {};
+    let lastGlDiag = {};
+    let glViewportDirty = true;
+    let curW = 0, curH = 0;
+
+    let cfg = { smoothness: 0.94, flowSpeed: 0.55, beatReactivity: 0.55, zoomPulse: 0.12, glowIntensity: 1.0, bgFpsCap: 60 };
+    let st = { active: false, fullscreenOpen: false, liveBgOpen: true, gameMode: false, shaderMode: 2, windowFocused: true, isPlaying: false, hidden: false, winW: 1280, winH: 720, tempo: 120 };
+
+    let targetColors = [[0.08, 0.92, 0.65], [0.12, 0.58, 0.96], [0.58, 0.22, 0.95]];
+    let currentColors = [[0.08, 0.92, 0.65], [0.12, 0.58, 0.96], [0.58, 0.22, 0.95]];
+
+    let bass = 0, mid = 0.12, high = 0.08, beatPulse = 0;
+    let rawBass = 0, rawMid = 0.12, rawHigh = 0.08, rawBeat = 0;
+    let phaseTime = 0, warpPhase = 0, rotPhase = 0;
+    let lastDrawTime = 0, lastStepTime = 0, smoothedDt = 1.0 / 60.0;
+    let rafId = 0;
+    let framesDrawn = 0;
+    let frameDeltas = [];
+    let drawMsSamples = [];
+    let lastCenterPixel = [0, 0, 0, 0];
+    let lastGlErr = 0;
+    let lastBeatPostTs = 0;
+
+    let sseSource = null;
+    let sseRetryTimer = 0;
+    let sseConnected = false;
+    let sseMsgCount = 0;
+    let sseWindowStart = 0;
+    let sseRateHz = 0;
+    let liveAudioTs = 0;
+    let liveBass = 0, liveMid = 0, liveHigh = 0, liveBeat = 0;
+
+    let vsSrc = "", fsSrc = "";
+
+    function stopSse() {
+        if (sseRetryTimer) { clearTimeout(sseRetryTimer); sseRetryTimer = 0; }
+        if (sseSource) {
+            try { sseSource.close(); } catch (_) {}
+            sseSource = null;
+        }
+        if (sseConnected) {
+            sseConnected = false;
+            postMessage({ type: "sse", connected: false });
+        }
+    }
+
+    function startSse() {
+        if (!st.active || st.hidden || sseSource) return;
+        if (sseRetryTimer) { clearTimeout(sseRetryTimer); sseRetryTimer = 0; }
+        try {
+            const es = new EventSource("http://127.0.0.1:29876/stream");
+            sseSource = es;
+            es.onopen = function() {
+                sseConnected = true;
+                postMessage({ type: "sse", connected: true });
+            };
+            es.onmessage = function(ev) {
+                try {
+                    const arr = JSON.parse(ev.data);
+                    if (Array.isArray(arr) && arr.length >= 5) {
+                        const b = Number(arr[0]);
+                        const m = Number(arr[1]);
+                        const h = Number(arr[2]);
+                        const bt = Number(arr[3]);
+                        const cs2 = Number(arr[4]);
+                        if (Number.isFinite(b) && Number.isFinite(m) && Number.isFinite(h) && Number.isFinite(bt)) {
+                            const nowMs = performance.now();
+                            liveBass = b; liveMid = m; liveHigh = h; liveBeat = bt;
+                            liveAudioTs = nowMs;
+                            if (!sseConnected) {
+                                sseConnected = true;
+                                postMessage({ type: "sse", connected: true });
+                            }
+                            if (!sseWindowStart) {
+                                sseWindowStart = nowMs;
+                                sseMsgCount = 1;
+                            } else {
+                                sseMsgCount++;
+                                const span = nowMs - sseWindowStart;
+                                if (span >= 1000) {
+                                    sseRateHz = Number(((sseMsgCount * 1000) / span).toFixed(1));
+                                    sseWindowStart = nowMs;
+                                    sseMsgCount = 0;
+                                }
+                            }
+                        }
+                        if (cs2 === 1) {
+                            postMessage({ type: "cs2", running: true });
+                        }
+                    }
+                } catch (_) {}
+            };
+            es.onerror = function() {
+                if (sseSource === es) {
+                    try { es.close(); } catch (_) {}
+                    sseSource = null;
+                }
+                if (sseConnected) {
+                    sseConnected = false;
+                    postMessage({ type: "sse", connected: false });
+                }
+                if (st.active && !st.hidden && !sseRetryTimer) {
+                    sseRetryTimer = setTimeout(function() {
+                        sseRetryTimer = 0;
+                        startSse();
+                    }, 4000);
+                }
+            };
+        } catch (_) {
+            sseConnected = false;
+            postMessage({ type: "sse", connected: false });
+        }
+    }
+
+    function stopLoop() {
+        if (rafId) {
+            cancelAnimationFrame(rafId);
+            rafId = 0;
+        }
+        stopSse();
+    }
+
+    function initGL() {
+        gl = null; program = null;
+        if (!canvas) return false;
+        const baseOpts = {
+            alpha: false,
+            antialias: false,
+            depth: false,
+            stencil: false,
+            preserveDrawingBuffer: false,
+            powerPreference: "default"
+        };
+        const candidates = [
+            ["webgl", baseOpts],
+            ["webgl2", baseOpts],
+            ["webgl", undefined]
+        ];
+        let pickedType = "";
+        for (let i = 0; i < candidates.length; i++) {
+            const type = candidates[i][0];
+            const opts = candidates[i][1];
+            try {
+                const c = opts ? canvas.getContext(type, opts) : canvas.getContext(type);
+                if (c) { gl = c; pickedType = type; break; }
+            } catch (_) {}
+        }
+        if (!gl) {
+            lastGlDiag = { renderer: "none", vsOk: false, fsOk: false, linkOk: false, err: "Offscreen getContext null" };
+            return false;
+        }
+        const compile = function(type, src) {
+            const s = gl.createShader(type);
+            if (!s) return { shader: null, ok: false, err: "createShader null" };
+            gl.shaderSource(s, src);
+            gl.compileShader(s);
+            const ok = !!gl.getShaderParameter(s, gl.COMPILE_STATUS);
+            return { shader: ok ? s : null, ok: ok, err: ok ? "" : String(gl.getShaderInfoLog(s) || "compile error") };
+        };
+        const vsRes = compile(gl.VERTEX_SHADER, vsSrc);
+        const fsRes = compile(gl.FRAGMENT_SHADER, fsSrc);
+        let linkOk = false;
+        let errMsg = [vsRes.err, fsRes.err].filter(Boolean).join(" | ");
+        if (vsRes.shader && fsRes.shader) {
+            program = gl.createProgram();
+            gl.attachShader(program, vsRes.shader);
+            gl.attachShader(program, fsRes.shader);
+            gl.linkProgram(program);
+            linkOk = !!gl.getProgramParameter(program, gl.LINK_STATUS);
+            if (!linkOk) errMsg = String(gl.getProgramInfoLog(program) || "link error");
+        }
+        let gpuRenderer = "";
+        try {
+            const dbg = gl.getExtension("WEBGL_debug_renderer_info");
+            gpuRenderer = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL)) : String(gl.getParameter(gl.RENDERER));
+        } catch (_) {}
+        lastGlDiag = { ctxType: pickedType, renderer: gpuRenderer, vsOk: vsRes.ok, fsOk: fsRes.ok, linkOk: linkOk, err: errMsg };
+        if (!linkOk) return false;
+
+        gl.useProgram(program);
+        const buf = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, -1,1, 1,-1, 1,1]), gl.STATIC_DRAW);
+        const posLoc = gl.getAttribLocation(program, "a_pos");
+        gl.enableVertexAttribArray(posLoc);
+        gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 0, 0);
+        uniforms = {
+            res: gl.getUniformLocation(program, "u_res"),
+            phase: gl.getUniformLocation(program, "u_phase"),
+            warpPhase: gl.getUniformLocation(program, "u_warpPhase"),
+            rotPhase: gl.getUniformLocation(program, "u_rotPhase"),
+            bass: gl.getUniformLocation(program, "u_bass"),
+            mid: gl.getUniformLocation(program, "u_mid"),
+            high: gl.getUniformLocation(program, "u_high"),
+            beat: gl.getUniformLocation(program, "u_beat"),
+            zoomPulse: gl.getUniformLocation(program, "u_zoomPulse"),
+            react: gl.getUniformLocation(program, "u_react"),
+            glow: gl.getUniformLocation(program, "u_glow"),
+            isBg: gl.getUniformLocation(program, "u_isBg"),
+            mode: gl.getUniformLocation(program, "u_mode"),
+            col1: gl.getUniformLocation(program, "u_col1"),
+            col2: gl.getUniformLocation(program, "u_col2"),
+            col3: gl.getUniformLocation(program, "u_col3")
+        };
+        glViewportDirty = true;
+        return true;
+    }
+
+    function sendWorkerDiag(stage, targetFps) {
+        let avgFrameMs = 0, p95FrameMs = 0, maxFrameMs = 0, actualFps = 0, avgDrawMs = 0;
+        if (frameDeltas.length > 0) {
+            const sorted = frameDeltas.slice().sort(function(a, b) { return a - b; });
+            let sum = 0;
+            for (let i = 0; i < sorted.length; i++) sum += sorted[i];
+            avgFrameMs = sum / sorted.length;
+            p95FrameMs = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))];
+            maxFrameMs = sorted[sorted.length - 1];
+            actualFps = avgFrameMs > 0 ? 1000.0 / avgFrameMs : 0;
+        }
+        if (drawMsSamples.length > 0) {
+            let dSum = 0;
+            for (let i = 0; i < drawMsSamples.length; i++) dSum += drawMsSamples[i];
+            avgDrawMs = dSum / drawMsSamples.length;
+        }
+        postMessage({
+            type: "diag",
+            payload: {
+                stage: stage,
+                rendererKind: "offscreen-webgl",
+                lastGlDiag: lastGlDiag,
+                isContextLost: !!(gl && gl.isContextLost && gl.isContextLost()),
+                canvasW: curW,
+                canvasH: curH,
+                shaderMode: st.shaderMode,
+                liveBgOpen: st.liveBgOpen,
+                gameMode: st.gameMode,
+                phaseTime: Number(phaseTime.toFixed(3)),
+                colors: currentColors[0].map(function(v) { return Number(v.toFixed(3)); }),
+                centerPixel: lastCenterPixel,
+                glErr: lastGlErr,
+                framesDrawn: framesDrawn,
+                targetFps: targetFps,
+                bgFpsCap: cfg.bgFpsCap,
+                windowFocused: st.windowFocused,
+                actualFps: Number(actualFps.toFixed(1)),
+                avgFrameMs: Number(avgFrameMs.toFixed(2)),
+                p95FrameMs: Number(p95FrameMs.toFixed(2)),
+                maxFrameMs: Number(maxFrameMs.toFixed(2)),
+                avgDrawMs: Number(avgDrawMs.toFixed(3)),
+                sseConnected: sseConnected,
+                sseRateHz: sseRateHz,
+                liveAudioActive: (performance.now() - liveAudioTs) < 600
+            }
+        });
+    }
+
+    function stepAudioAndPhase(dt, now) {
+        const safeDt = Number.isFinite(dt) ? Math.min(0.05, Math.max(0.004, dt)) : (1.0 / 60.0);
+        if (!Number.isFinite(smoothedDt)) smoothedDt = 1.0 / 60.0;
+        smoothedDt += (safeDt - smoothedDt) * 0.16;
+        const smoothDt = Number.isFinite(smoothedDt) ? smoothedDt : (1.0 / 60.0);
+
+        const hasLiveAudio = (now - liveAudioTs) < 600;
+        if (hasLiveAudio) {
+            rawBass = liveBass; rawMid = liveMid; rawHigh = liveHigh; rawBeat = liveBeat;
+        } else if (!st.isPlaying) {
+            rawBass = 0; rawMid = 0.12; rawHigh = 0.08; rawBeat = 0;
+        } else {
+            const bps = (Number.isFinite(st.tempo) && st.tempo > 0 ? st.tempo : 120) / 60.0;
+            const wave = 0.5 - 0.5 * Math.cos((now * 0.001) * bps * Math.PI * 2.0);
+            const kick = Math.pow(Math.max(0, wave), 1.8);
+            rawBass = kick * 0.75;
+            rawMid = 0.4 + 0.25 * Math.sin(now * 0.0018);
+            rawHigh = 0.35 + 0.2 * Math.cos(now * 0.0031);
+            rawBeat = kick;
+        }
+
+        const smooth = Math.min(0.985, Math.max(0.15, Number.isFinite(cfg.smoothness) ? cfg.smoothness : 0.94));
+        const attackRate = 18.0 + (1.0 - smooth) * 24.0;
+        const attackAlpha = 1.0 - Math.exp(-smoothDt * attackRate);
+        const releaseRate = 2.8 + (1.0 - smooth) * 9.5;
+        const releaseAlpha = 1.0 - Math.exp(-smoothDt * releaseRate);
+        const follow = function(cur, raw) { return cur + (raw - cur) * (raw > cur ? attackAlpha : releaseAlpha); };
+
+        bass = follow(bass, rawBass);
+        mid = follow(mid, rawMid);
+        high = follow(high, rawHigh);
+        beatPulse = follow(beatPulse, rawBeat);
+
+        const colAlpha = Math.min(1.0, smoothDt * 1.8);
+        for (let c = 0; c < 3; c++) {
+            for (let k = 0; k < 3; k++) {
+                currentColors[c][k] += (targetColors[c][k] - currentColors[c][k]) * colAlpha;
+            }
+        }
+
+        const baseSpeed = Number.isFinite(cfg.flowSpeed) ? cfg.flowSpeed : 0.55;
+        const react = Number.isFinite(cfg.beatReactivity) ? cfg.beatReactivity : 0.55;
+        phaseTime += smoothDt * baseSpeed * (1.0 + mid * 0.35 * react);
+        warpPhase += smoothDt * baseSpeed * (1.0 + bass * 0.42 * react);
+        rotPhase  += smoothDt * baseSpeed * 0.20 * (1.0 + beatPulse * 0.25 * react);
+
+        if (st.fullscreenOpen && (now - lastBeatPostTs) >= 50) {
+            lastBeatPostTs = now;
+            postMessage({ type: "beat", beatPulse: beatPulse });
+        }
+    }
+
+    function loop(now) {
+        rafId = 0;
+        if (!st.active || st.hidden) {
+            stopLoop();
+            return;
+        }
+        let targetFps = st.fullscreenOpen ? Math.max(60, cfg.bgFpsCap || 60) : (cfg.bgFpsCap || 60);
+        const hasActiveLiveAudio = ((now - liveAudioTs) < 600) && (liveBeat > 0.02 || liveBass > 0.02);
+        if (!st.windowFocused && !st.fullscreenOpen) {
+            targetFps = Math.min(targetFps, 30);
+        } else if (!st.isPlaying && !hasActiveLiveAudio && !st.fullscreenOpen) {
+            targetFps = Math.min(targetFps, 30);
+        }
+
+        const minFrameInterval = 1000.0 / targetFps;
+        const tolerance = Math.min(1.5, minFrameInterval * 0.16);
+        const elapsedMs = now - lastDrawTime;
+        if (elapsedMs + tolerance < minFrameInterval) {
+            rafId = requestAnimationFrame(loop);
+            return;
+        }
+        if (elapsedMs > minFrameInterval * 2.5 || lastDrawTime === 0) {
+            lastDrawTime = now;
+        } else {
+            lastDrawTime += minFrameInterval;
+        }
+
+        const rawFrameMs = lastStepTime ? (now - lastStepTime) : (1000.0 / targetFps);
+        const stepDt = lastStepTime ? Math.min(0.05, Math.max(0.004, rawFrameMs * 0.001)) : (1.0 / targetFps);
+        lastStepTime = now;
+
+        if (!gl || !program) {
+            if (!initGL()) {
+                postMessage({ type: "fallback", diag: lastGlDiag });
+                stopLoop();
+                return;
+            }
+        }
+        if (gl.isContextLost && gl.isContextLost()) {
+            rafId = requestAnimationFrame(loop);
+            return;
+        }
+
+        const drawStart = performance.now();
+        const baseScale = st.shaderMode === 2 ? (st.fullscreenOpen ? 0.85 : 0.55) : (st.fullscreenOpen ? 0.72 : 0.36);
+        const w = Math.max(64, Math.floor((st.winW || 1280) * baseScale));
+        const h = Math.max(64, Math.floor((st.winH || 720) * baseScale));
+        if (curW !== w || curH !== h) {
+            curW = w; curH = h;
+            canvas.width = w;
+            canvas.height = h;
+            glViewportDirty = true;
+        }
+        if (glViewportDirty) {
+            gl.viewport(0, 0, w, h);
+            glViewportDirty = false;
+        }
+
+        stepAudioAndPhase(stepDt, now);
+
+        gl.uniform2f(uniforms.res, w, h);
+        gl.uniform1f(uniforms.phase, phaseTime);
+        gl.uniform1f(uniforms.warpPhase, warpPhase);
+        gl.uniform1f(uniforms.rotPhase, rotPhase);
+        gl.uniform1f(uniforms.bass, bass);
+        gl.uniform1f(uniforms.mid, mid);
+        gl.uniform1f(uniforms.high, high);
+        gl.uniform1f(uniforms.beat, beatPulse);
+        gl.uniform1f(uniforms.zoomPulse, cfg.zoomPulse);
+        gl.uniform1f(uniforms.react, cfg.beatReactivity);
+        gl.uniform1f(uniforms.glow, cfg.glowIntensity);
+        gl.uniform1f(uniforms.isBg, st.fullscreenOpen ? 0.0 : 1.0);
+        gl.uniform1i(uniforms.mode, st.shaderMode);
+        gl.uniform3fv(uniforms.col1, currentColors[0]);
+        gl.uniform3fv(uniforms.col2, currentColors[1]);
+        gl.uniform3fv(uniforms.col3, currentColors[2]);
+        gl.drawArrays(gl.TRIANGLES, 0, 6);
+
+        const drawMs = performance.now() - drawStart;
+        framesDrawn++;
+        if (((framesDrawn > 20 && framesDrawn <= 110) || (framesDrawn > 110 && framesDrawn <= 240)) && rawFrameMs > 0 && rawFrameMs < 250) {
+            frameDeltas.push(rawFrameMs);
+            drawMsSamples.push(drawMs);
+        }
+        if (framesDrawn === 20) {
+            try {
+                const px = new Uint8Array(4);
+                gl.readPixels(Math.floor(w / 2), Math.floor(h / 2), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+                lastCenterPixel = [px[0], px[1], px[2], px[3]];
+                lastGlErr = gl.getError();
+            } catch (_) {}
+            sendWorkerDiag("frame-20", targetFps);
+            if ((lastCenterPixel[0] + lastCenterPixel[1] + lastCenterPixel[2] === 0) && lastGlErr !== 0) {
+                postMessage({ type: "fallback", diag: lastGlDiag });
+                stopLoop();
+                return;
+            }
+        } else if (framesDrawn === 110) {
+            sendWorkerDiag("frame-110", targetFps);
+            frameDeltas = [];
+            drawMsSamples = [];
+        } else if (framesDrawn === 240) {
+            sendWorkerDiag("frame-240", targetFps);
+        }
+
+        if (st.active && !st.hidden) {
+            rafId = requestAnimationFrame(loop);
+        }
+    }
+
+    function ensureRunning() {
+        if (st.active && !st.hidden) {
+            startSse();
+            if (!rafId) {
+                lastDrawTime = 0;
+                lastStepTime = performance.now();
+                rafId = requestAnimationFrame(loop);
+            }
+        } else {
+            stopLoop();
+        }
+    }
+
+    self.onmessage = function(ev) {
+        const msg = ev.data;
+        if (!msg || !msg.type) return;
+        if (msg.type === "init") {
+            canvas = msg.canvas;
+            vsSrc = msg.vsSource;
+            fsSrc = msg.fsSource;
+            cfg = Object.assign({}, cfg, msg.config || {});
+            st = Object.assign({}, st, msg.state || {});
+            st.winW = msg.winW || st.winW;
+            st.winH = msg.winH || st.winH;
+            if (Array.isArray(msg.targetColors) && msg.targetColors.length === 3) {
+                targetColors = msg.targetColors.map(function(c) { return [c[0], c[1], c[2]]; });
+                currentColors = msg.targetColors.map(function(c) { return [c[0], c[1], c[2]]; });
+            }
+            if (canvas) {
+                canvas.addEventListener("webglcontextlost", function(e) {
+                    e.preventDefault();
+                    gl = null; program = null;
+                });
+                canvas.addEventListener("webglcontextrestored", function() {
+                    gl = null; program = null; glViewportDirty = true;
+                    ensureRunning();
+                });
+            }
+            if (!initGL()) {
+                postMessage({ type: "fallback", diag: lastGlDiag });
+                return;
+            }
+            ensureRunning();
+        } else if (msg.type === "config") {
+            cfg = Object.assign({}, cfg, msg.config || {});
+        } else if (msg.type === "palette") {
+            if (Array.isArray(msg.targetColors) && msg.targetColors.length === 3) {
+                targetColors = msg.targetColors.map(function(c) { return [c[0], c[1], c[2]]; });
+            }
+        } else if (msg.type === "state") {
+            st = Object.assign({}, st, msg.state || {});
+            ensureRunning();
+        } else if (msg.type === "resize") {
+            st.winW = msg.winW || st.winW;
+            st.winH = msg.winH || st.winH;
+        }
+    };
+})();
+`;
+    }
+
+    function fallbackFromWorker() {
+        if (fullscreenUiTimer) {
+            clearInterval(fullscreenUiTimer);
+            fullscreenUiTimer = null;
+        }
+        if (visWorker) {
+            try { visWorker.terminate(); } catch (_) {}
+            visWorker = null;
+        }
+        if (visWorkerUrl) {
+            try { URL.revokeObjectURL(visWorkerUrl); } catch (_) {}
+            visWorkerUrl = null;
+        }
+        usingWorker = false;
+        const oldCanvas = document.getElementById("agy-webgl-canvas");
+        if (oldCanvas && oldCanvas.parentElement) {
+            const fresh = document.createElement("canvas");
+            fresh.id = "agy-webgl-canvas";
+            oldCanvas.parentElement.replaceChild(fresh, oldCanvas);
+        }
+        gl = null;
+        ctx2d = null;
+        program = null;
+        glViewportDirty = true;
+        if (isAnyVisualActive() && !document.hidden) {
+            startAudioStream();
+            if (!STATE.rafId && !STATE.timerId) {
+                STATE.lastDrawTime = 0;
+                STATE.lastStepTime = performance.now();
+                STATE.rafId = requestAnimationFrame(renderLoop);
+            }
+        }
+    }
+
+    function startVisWorker(canvas) {
+        if (!CAN_OFFSCREEN_WORKER || usingWorker || !canvas) return false;
+        try {
+            const offscreen = canvas.transferControlToOffscreen();
+            const blob = new Blob([createVisWorkerSource()], { type: "application/javascript" });
+            visWorkerUrl = URL.createObjectURL(blob);
+            visWorker = new Worker(visWorkerUrl);
+            visWorker.onmessage = (ev) => {
+                const msg = ev.data;
+                if (!msg || !msg.type) return;
+                if (msg.type === "sse") {
+                    STATE.sseConnected = !!msg.connected;
+                } else if (msg.type === "cs2") {
+                    if (msg.running && !STATE.cs2Detected) {
+                        STATE.cs2Detected = true;
+                        if (!STATE.gameMode) setGameMode(true, "cs2");
+                    }
+                } else if (msg.type === "beat") {
+                    if (STATE.fullscreenOpen) {
+                        const coverEl = document.getElementById("agy-track-cover");
+                        if (coverEl) {
+                            const scale = 1.0 + (msg.beatPulse || 0) * 0.08 * CFG.zoomPulse;
+                            coverEl.style.transform = `scale(${scale.toFixed(3)})`;
+                        }
+                    }
+                } else if (msg.type === "diag") {
+                    try {
+                        const overlay = document.getElementById("agy-visualizer-overlay");
+                        const mainEl = document.getElementById("main");
+                        const topEl = document.querySelector(".Root__top-container");
+                        const cEl = document.getElementById("agy-webgl-canvas");
+                        const rect = cEl ? cEl.getBoundingClientRect() : { x: 0, y: 0, width: 0, height: 0 };
+                        const payload = Object.assign({}, msg.payload || {}, {
+                            rect: { x: Math.round(rect.x), y: Math.round(rect.y), w: Math.round(rect.width), h: Math.round(rect.height) },
+                            overlayDisplay: overlay ? window.getComputedStyle(overlay).display : "missing",
+                            overlayZ: overlay ? window.getComputedStyle(overlay).zIndex : "missing",
+                            mainBg: mainEl ? window.getComputedStyle(mainEl).backgroundColor : "missing",
+                            topBg: topEl ? window.getComputedStyle(topEl).backgroundColor : "missing",
+                            beatsCount: STATE.beats ? STATE.beats.length : 0
+                        });
+                        fetch("http://127.0.0.1:29876/diag", {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify(payload)
+                        }).catch(() => {});
+                    } catch (_) {}
+                } else if (msg.type === "fallback") {
+                    fallbackFromWorker();
+                }
+            };
+            visWorker.onerror = () => {
+                fallbackFromWorker();
+            };
+            usingWorker = true;
+            visWorker.postMessage({
+                type: "init",
+                canvas: offscreen,
+                vsSource: VERTEX_SHADER,
+                fsSource: FRAGMENT_SHADER,
+                config: {
+                    smoothness: CFG.smoothness,
+                    flowSpeed: CFG.flowSpeed,
+                    beatReactivity: CFG.beatReactivity,
+                    zoomPulse: CFG.zoomPulse,
+                    glowIntensity: CFG.glowIntensity,
+                    bgFpsCap: CFG.bgFpsCap
+                },
+                state: {
+                    active: isAnyVisualActive(),
+                    fullscreenOpen: STATE.fullscreenOpen,
+                    liveBgOpen: STATE.liveBgOpen,
+                    gameMode: STATE.gameMode,
+                    shaderMode: STATE.shaderMode,
+                    windowFocused: STATE.windowFocused,
+                    isPlaying: STATE.isPlaying,
+                    hidden: !!document.hidden,
+                    tempo: STATE.tempo
+                },
+                targetColors: STATE.targetColors.map((c) => [c[0], c[1], c[2]]),
+                winW: window.innerWidth,
+                winH: window.innerHeight
+            }, [offscreen]);
+            syncFullscreenUiTimer();
+            return true;
+        } catch (_) {
+            if (visWorker) {
+                try { visWorker.terminate(); } catch (__) {}
+                visWorker = null;
+            }
+            if (visWorkerUrl) {
+                try { URL.revokeObjectURL(visWorkerUrl); } catch (__) {}
+                visWorkerUrl = null;
+            }
+            usingWorker = false;
+            return false;
+        }
     }
 
     // =========================================================================
@@ -2238,7 +3023,8 @@
             document.body.classList.remove("agy-live-bg", "agy-fullscreen-open");
             document.getElementById("agy-btn-vis")?.classList.remove("active-vis");
             document.getElementById("agy-btn-livebg")?.classList.remove("active-livebg");
-            stopRenderLoop();
+            if (usingWorker) syncWorkerState();
+            else stopRenderLoop();
             return;
         }
 
@@ -2263,6 +3049,14 @@
         if (bgBtn) {
             bgBtn.classList.toggle("active-livebg", STATE.liveBgOpen);
             bgBtn.textContent = STATE.liveBgOpen ? "🎨 Фон: ON" : "🎨 Фон";
+        }
+
+        if (usingWorker) {
+            if (isAnyVisualActive()) {
+                fetchTrackAudioAnalysis();
+            }
+            syncWorkerState();
+            return;
         }
 
         if (isAnyVisualActive()) {
@@ -2309,6 +3103,7 @@
             btn.classList.toggle("selected", m === modeIndex);
             btn.classList.toggle("active", m === modeIndex);
         });
+        syncWorkerState();
     }
 
     function applyBehaviorPreset(presetName) {
@@ -2322,6 +3117,8 @@
         CFG.glowIntensity = p.glowIntensity;
         saveConfig();
         syncSettingsUI();
+        syncWorkerConfig();
+        updateBeatBadge();
     }
 
     function syncSettingsUI() {
@@ -2502,9 +3299,9 @@
             <div class="agy-slider-row">
                 <div class="agy-slider-label">
                     <span>Частота кадров фона (Экономия ЦП)</span>
-                    <span class="agy-slider-val" id="agy-sl-fps-val">30 FPS</span>
+                    <span class="agy-slider-val" id="agy-sl-fps-val">${IS_MACOS ? 30 : 60} FPS</span>
                 </div>
-                <input type="range" class="agy-slider" id="agy-sl-fps" min="15" max="60" step="5" value="30" />
+                <input type="range" class="agy-slider" id="agy-sl-fps" min="15" max="${IS_MACOS ? 60 : 120}" step="5" value="${IS_MACOS ? 30 : 60}" />
             </div>
 
             <div class="agy-slider-row">
@@ -2594,6 +3391,8 @@
                 CFG[prop] = parseFloat(el.value) * scale;
                 saveConfig();
                 syncSettingsUI();
+                syncWorkerConfig();
+                updateBeatBadge();
             });
         };
 
@@ -2672,6 +3471,10 @@
         });
 
         mountTopbarButtons(toggleSettingsModal);
+        if (CAN_OFFSCREEN_WORKER) {
+            const cEl = document.getElementById("agy-webgl-canvas");
+            startVisWorker(cEl);
+        }
         syncSettingsUI();
         syncVisualModes();
     }
@@ -2768,11 +3571,20 @@
     }
 
     Spicetify.Player.addEventListener("songchange", () => {
-        fetchTrackAudioAnalysis();
+        STATE.lastPlayCheckTs = performance.now();
+        STATE.isPlaying = !!(Spicetify.Player.isPlaying && Spicetify.Player.isPlaying());
+        fetchTrackAudioAnalysis().then(() => {
+            syncWorkerState();
+            updateBeatBadge();
+        });
+        syncWorkerState();
         if (STATE.liveBgOpen) setTimeout(applyDeepGlassPass, 400);
     });
 
     Spicetify.Player.addEventListener("onplaypause", () => {
+        STATE.lastPlayCheckTs = performance.now();
+        STATE.isPlaying = !!(Spicetify.Player.isPlaying && Spicetify.Player.isPlaying());
+        syncWorkerState();
         updatePlayerTransportUI();
     });
 
@@ -2830,11 +3642,26 @@
         syncCinemaState();
     }, 1000);
 
-    window.addEventListener("resize", syncCinemaState);
-    window.addEventListener("focus", () => { STATE.windowFocused = true; });
-    window.addEventListener("blur", () => { STATE.windowFocused = false; });
+    window.addEventListener("resize", () => {
+        syncCinemaState();
+        if (usingWorker && visWorker) {
+            visWorker.postMessage({ type: "resize", winW: window.innerWidth, winH: window.innerHeight });
+        }
+    });
+    window.addEventListener("focus", () => {
+        STATE.windowFocused = true;
+        syncWorkerState();
+    });
+    window.addEventListener("blur", () => {
+        STATE.windowFocused = false;
+        syncWorkerState();
+    });
 
     document.addEventListener("visibilitychange", () => {
+        if (usingWorker) {
+            syncWorkerState();
+            return;
+        }
         if (document.hidden) {
             stopRenderLoop();
         } else if (!document.hidden && isAnyVisualActive()) {
@@ -2848,6 +3675,7 @@
     });
 
     setInterval(async () => {
+        if (STATE.sseConnected) return;
         try {
             const res = await fetch("http://127.0.0.1:29876/status", { method: "GET", cache: "no-store" });
             if (res.ok) {

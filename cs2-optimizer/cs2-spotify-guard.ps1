@@ -12,6 +12,7 @@
 Add-Type -Language CSharp @"
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
@@ -278,8 +279,9 @@ public static class WasapiBeatAnalyzer {
                 double hState = 0.0;
 
                 double sumBass = 0.0, sumMid = 0.0, sumHigh = 0.0;
-                int hopSamples = Math.Max(128, (sampleRate * 15) / 1000);
+                int hopSamples = Math.Max(128, (sampleRate * 10) / 1000);
                 int hopCount = 0;
+                byte[] rawBytes = new byte[16384];
 
                 double peakBass = 0.05, peakMid = 0.05, peakHigh = 0.04;
                 double avgBass = 0.01;
@@ -299,12 +301,12 @@ public static class WasapiBeatAnalyzer {
 
                     if (packetSize == 0) {
                         // Gentle decay during silence gaps
-                        beatEnv *= 0.90;
+                        beatEnv *= 0.94;
                         lock (_lock) {
                             _live = true;
                             _beat = (float)Math.Max(0.0, Math.Min(1.0, beatEnv));
                         }
-                        Thread.Sleep(10);
+                        Thread.Sleep(5);
                         continue;
                     }
 
@@ -325,17 +327,20 @@ public static class WasapiBeatAnalyzer {
 
                         bool isSilent = ((flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0) || dataPtr == IntPtr.Zero;
                         int totalFrames = (int)frames;
-                        byte[] rawBytes = null;
+                        bool hasData = false;
                         if (!isSilent && totalFrames > 0) {
                             int byteLen = totalFrames * blockAlign;
-                            rawBytes = new byte[byteLen];
+                            if (byteLen > rawBytes.Length) {
+                                rawBytes = new byte[Math.Max(byteLen, rawBytes.Length * 2)];
+                            }
                             Marshal.Copy(dataPtr, rawBytes, 0, byteLen);
+                            hasData = true;
                         }
                         captureClient.ReleaseBuffer(frames);
 
                         for (int i = 0; i < totalFrames; i++) {
                             double mono = 0.0;
-                            if (!isSilent && rawBytes != null) {
+                            if (hasData) {
                                 int off = i * blockAlign;
                                 if (isFloat) {
                                     if (channels >= 2) {
@@ -387,7 +392,7 @@ public static class WasapiBeatAnalyzer {
                                 peakHigh = Math.Max(0.010, Math.Max(highRms, peakHigh * 0.995));
 
                                 // Adaptive bass average for transient kick detection
-                                avgBass = avgBass * 0.93 + bassRms * 0.07;
+                                avgBass = avgBass * 0.95 + bassRms * 0.05;
                                 double bassFlux = Math.Max(0.0, bassRms - prevBassRms);
                                 prevBassRms = bassRms;
 
@@ -407,9 +412,9 @@ public static class WasapiBeatAnalyzer {
                                     beatHold = kickStrength;
                                     lastKickTicks = nowTicks;
                                 } else {
-                                    // Clean exponential decay (~120ms half-life at 15ms hop)
-                                    beatEnv *= 0.917;
-                                    beatHold *= 0.917;
+                                    // Clean exponential decay (~120ms half-life at 10ms hop)
+                                    beatEnv *= 0.944;
+                                    beatHold *= 0.944;
                                 }
 
                                 double outBeat = Math.Max(beatEnv, Math.Min(1.0, normBass * 0.45 + beatHold * 0.55));
@@ -434,7 +439,7 @@ public static class WasapiBeatAnalyzer {
                         if (hr != 0) break;
                     }
 
-                    Thread.Sleep(8);
+                    Thread.Sleep(5);
                 }
 
                 try { audioClient.Stop(); } catch {}
@@ -463,6 +468,34 @@ public static class LocalBridgeServer {
     private static TcpListener _listener = null;
     private static Thread _acceptThread = null;
     private static volatile bool _running = false;
+
+    [DllImport("winmm.dll")]
+    private static extern uint timeBeginPeriod(uint uPeriod);
+
+    [DllImport("winmm.dll")]
+    private static extern uint timeEndPeriod(uint uPeriod);
+
+    private static readonly object _timerLock = new object();
+    private static int _timerRefCount = 0;
+
+    private static void AcquireTimer1ms() {
+        lock (_timerLock) {
+            if (_timerRefCount == 0) {
+                try { timeBeginPeriod(1); } catch {}
+            }
+            _timerRefCount++;
+        }
+    }
+
+    private static void ReleaseTimer1ms() {
+        lock (_timerLock) {
+            if (_timerRefCount <= 0) return;
+            _timerRefCount--;
+            if (_timerRefCount == 0) {
+                try { timeEndPeriod(1); } catch {}
+            }
+        }
+    }
 
     private const string CorsHeaders =
         "Access-Control-Allow-Origin: *\r\n" +
@@ -604,8 +637,12 @@ public static class LocalBridgeServer {
                 stream.Flush();
 
                 WasapiBeatAnalyzer.AddSseClient();
+                AcquireTimer1ms();
                 try {
                     CultureInfo inv = CultureInfo.InvariantCulture;
+                    Stopwatch sw = Stopwatch.StartNew();
+                    double nextSendMs = sw.Elapsed.TotalMilliseconds;
+                    const double intervalMs = 16.6667;
                     while (_running) {
                         if (Cs2Running) {
                             byte[] endMsg = Encoding.ASCII.GetBytes("data: [0,0,0,0,1]\n\n");
@@ -620,10 +657,18 @@ public static class LocalBridgeServer {
                         byte[] lineBytes = Encoding.ASCII.GetBytes(line);
                         stream.Write(lineBytes, 0, lineBytes.Length);
                         stream.Flush();
-                        Thread.Sleep(33);
+
+                        nextSendMs += intervalMs;
+                        double nowMs = sw.Elapsed.TotalMilliseconds;
+                        if (nowMs - nextSendMs > 50.0) {
+                            nextSendMs = nowMs + intervalMs;
+                        }
+                        int sleepMs = (int)(nextSendMs - nowMs);
+                        if (sleepMs > 0) Thread.Sleep(sleepMs);
                     }
                 } catch {
                 } finally {
+                    ReleaseTimer1ms();
                     WasapiBeatAnalyzer.RemoveSseClient();
                 }
                 return;
