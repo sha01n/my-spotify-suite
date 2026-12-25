@@ -538,8 +538,8 @@ public static class WasapiBeatAnalyzer {
                 int hopCount = 0;
                 byte[] rawBytes = new byte[16384];
 
-                double peakBass = 0.05, peakMid = 0.05, peakHigh = 0.04;
-                double avgBass = 0.01;
+                double peakBass = 0.002, peakMid = 0.002, peakHigh = 0.0015;
+                double avgBass = 0.0004;
                 double prevBassRms = 0.0;
                 double beatEnv = 0.0;
                 double beatHold = 0.0;
@@ -565,7 +565,7 @@ public static class WasapiBeatAnalyzer {
                     bandF1[b] = 45.0 * Math.Pow(16000.0 / 45.0, (double)(b + 1) / SPECTRUM_BANDS);
                     bandTilt[b] = 1.0 + Math.Pow((double)b / (SPECTRUM_BANDS - 1), 1.15) * 3.8;
                 }
-                double specRef = 0.08;
+                double specRef = 0.002;
 
                 while (ShouldCapture()) {
                     long loopNowTicks = DateTime.UtcNow.Ticks;
@@ -588,6 +588,10 @@ public static class WasapiBeatAnalyzer {
                         // Clean decay during silence / pause so all bands drop to 0.000
                         beatEnv *= 0.90;
                         if (beatEnv < 0.002) beatEnv = 0.0;
+                        specRef = Math.Max(0.00020, specRef * 0.985);
+                        peakBass = Math.Max(0.00015, peakBass * 0.985);
+                        peakMid = Math.Max(0.00015, peakMid * 0.985);
+                        peakHigh = Math.Max(0.00010, peakHigh * 0.985);
                         lock (_lock) {
                             _live = true;
                             _bass *= 0.85f; if (_bass < 0.002f) _bass = 0f;
@@ -684,10 +688,10 @@ public static class WasapiBeatAnalyzer {
                                 sumBass = 0.0; sumMid = 0.0; sumHigh = 0.0;
                                 hopCount = 0;
 
-                                // Slow-decay adaptive AGC peaks
-                                peakBass = Math.Max(0.015, Math.Max(bassRms, peakBass * 0.996));
-                                peakMid = Math.Max(0.015, Math.Max(midRms, peakMid * 0.995));
-                                peakHigh = Math.Max(0.010, Math.Max(highRms, peakHigh * 0.995));
+                                // Wide-dynamic-range digital AGC (works cleanly from 5% to 100% Spotify volume)
+                                peakBass = Math.Max(0.00015, Math.Max(bassRms, peakBass * 0.993));
+                                peakMid = Math.Max(0.00015, Math.Max(midRms, peakMid * 0.993));
+                                peakHigh = Math.Max(0.00010, Math.Max(highRms, peakHigh * 0.993));
 
                                 // Adaptive bass average for transient kick detection
                                 avgBass = avgBass * 0.95 + bassRms * 0.05;
@@ -701,10 +705,10 @@ public static class WasapiBeatAnalyzer {
                                 double normMid = Math.Max(0.0, Math.Min(1.0, midRms / peakMid));
                                 double normHigh = Math.Max(0.0, Math.Min(1.0, highRms / peakHigh));
 
-                                bool strongKick = (bassRms > avgBass * 1.28 && bassRms > 0.004)
-                                    || (bassFlux > avgBass * 0.38 && bassRms > 0.004);
+                                bool strongKick = (bassRms > avgBass * 1.26 && bassRms > 0.00005)
+                                    || (bassFlux > avgBass * 0.36 && bassRms > 0.00005);
                                 if (strongKick && msSinceKick > 110.0) {
-                                    double ratio = Math.Min(1.0, (bassRms / Math.Max(0.001, avgBass) - 1.0) * 1.35 + (bassFlux / Math.Max(0.001, peakBass)) * 1.2);
+                                    double ratio = Math.Min(1.0, (bassRms / Math.Max(0.00002, avgBass) - 1.0) * 1.35 + (bassFlux / Math.Max(0.00002, peakBass)) * 1.2);
                                     double kickStrength = Math.Max(0.55, Math.Min(1.0, ratio));
                                     if (kickStrength > beatEnv) beatEnv = kickStrength;
                                     beatHold = kickStrength;
@@ -715,12 +719,14 @@ public static class WasapiBeatAnalyzer {
                                     beatHold *= 0.944;
                                 }
 
+                                bool silentFrame = (bassRms < 0.000015 && midRms < 0.000015 && highRms < 0.000015);
                                 double outBeat = Math.Max(beatEnv, Math.Min(1.0, normBass * 0.45 + beatHold * 0.55));
-                                if (bassRms < 0.001 && midRms < 0.001) {
+                                if (silentFrame) {
                                     outBeat = 0.0;
                                     normBass = 0.0;
                                     normMid = 0.0;
                                     normHigh = 0.0;
+                                    specRef = Math.Max(0.00020, specRef * 0.985);
                                 }
 
                                 // Compute 32-band logarithmic FFT spectrum
@@ -762,9 +768,8 @@ public static class WasapiBeatAnalyzer {
                                     rawBand[b] = val;
                                     if (val > frameMaxMag) frameMaxMag = val;
                                 }
-                                specRef = Math.Max(0.030, Math.Max(frameMaxMag, specRef * 0.994));
+                                specRef = Math.Max(0.00020, Math.Max(frameMaxMag, specRef * 0.991));
 
-                                bool silentFrame = (bassRms < 0.001 && midRms < 0.001);
                                 double logDenom = Math.Log(8.5);
                                 for (int b = 0; b < SPECTRUM_BANDS; b++) {
                                     double norm = silentFrame ? 0.0 : (Math.Log(1.0 + (rawBand[b] / specRef) * 7.5) / logDenom);
@@ -813,7 +818,7 @@ public static class WasapiBeatAnalyzer {
 }
 
 public static class LocalBridgeServer {
-    public const string GuardVersion = "2.6.0";
+    public const string GuardVersion = "2.6.1";
     public static volatile bool Cs2Running = false;
     public static volatile string LastDiagJson = "{}";
     public static volatile bool UpdateRequested = false;

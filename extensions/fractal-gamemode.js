@@ -17,7 +17,7 @@
         document.body.classList.add("agy-mac");
     }
 
-    const SUITE_VERSION = "2.6.0";
+    const SUITE_VERSION = "2.6.1";
     const SUITE_REPO_RAW = "https://raw.githubusercontent.com/sha01n/my-spotify-suite/main";
 
     function compareVersions(a, b) {
@@ -54,6 +54,7 @@
         beatReactivity: 0.55,   // 0.00 .. 1.80
         zoomPulse: 0.12,        // 0.00 .. 1.00
         glowIntensity: 1.00,    // 0.40 .. 1.70
+        audioGain: 1.20,        // 0.30 .. 3.00 (sensitivity / digital gain boost)
         fgTransparency: 0.62,   // 0.15 .. 0.92 (Higher = more transparent glass panels)
         bgFpsCap: IS_MACOS ? 30 : 60, // Smooth 60 FPS on Windows desktop GPU, 30 FPS default on macOS
         paletteMode: "auto",    // "auto", "cyber", "aurora", "sunset", "ocean"
@@ -70,6 +71,7 @@
     const maxFps = IS_MACOS ? 60 : 120;
     if (!CFG.bgFpsCap || CFG.bgFpsCap > maxFps) CFG.bgFpsCap = IS_MACOS ? 30 : 60;
     if (CFG.fgTransparency > 0.92) CFG.fgTransparency = 0.62;
+    if (!Number.isFinite(CFG.audioGain) || CFG.audioGain < 0.3 || CFG.audioGain > 3.0) CFG.audioGain = 1.20;
 
     function saveConfig() {
         localStorage.setItem("agy_vis_config_v6", JSON.stringify(CFG));
@@ -1698,12 +1700,18 @@
         const rawProg = Spicetify.Player.getProgress ? Number(Spicetify.Player.getProgress()) : 0;
         const progressSec = Number.isFinite(rawProg) ? Math.max(0, rawProg / 1000.0) : 0;
 
+        const gain = Math.max(0.3, Math.min(3.0, Number.isFinite(CFG.audioGain) ? CFG.audioGain : 1.20));
+        const boost = (v) => {
+            const x = Math.max(0, v) * gain;
+            return x <= 0.85 ? x : Math.min(1.0, 0.85 + (1.0 - Math.exp(-(x - 0.85) * 2.2)) * 0.15);
+        };
+
         const hasLiveAudio = (performance.now() - STATE.liveAudioTs) < 600;
         if (hasLiveAudio) {
-            STATE.rawBass = STATE.liveBass;
-            STATE.rawMid = STATE.liveMid;
-            STATE.rawHigh = STATE.liveHigh;
-            STATE.rawBeat = STATE.liveBeat;
+            STATE.rawBass = boost(STATE.liveBass);
+            STATE.rawMid = boost(STATE.liveMid);
+            STATE.rawHigh = boost(STATE.liveHigh);
+            STATE.rawBeat = boost(STATE.liveBeat);
         } else if (!isPlaying) {
             STATE.rawBass = 0;
             STATE.rawMid = 0.12;
@@ -1798,7 +1806,7 @@
             for (let i = 0; i < 32; i++) {
                 let targetVal = 0;
                 if (hasLiveAudio) {
-                    targetVal = STATE.liveBars[i] * barGain;
+                    targetVal = boost(STATE.liveBars[i]) * barGain;
                 } else if (isPlaying) {
                     const x = i / 31.0;
                     const env = Math.max(0.18, 1.0 - Math.abs(x - 0.35) * 0.85);
@@ -2639,6 +2647,7 @@
                 beatReactivity: CFG.beatReactivity,
                 zoomPulse: CFG.zoomPulse,
                 glowIntensity: CFG.glowIntensity,
+                audioGain: CFG.audioGain,
                 bgFpsCap: CFG.bgFpsCap
             }
         });
@@ -2684,7 +2693,7 @@
     let glViewportDirty = true;
     let curW = 0, curH = 0;
 
-    let cfg = { smoothness: 0.94, flowSpeed: 0.55, beatReactivity: 0.55, zoomPulse: 0.12, glowIntensity: 1.0, bgFpsCap: 60 };
+    let cfg = { smoothness: 0.94, flowSpeed: 0.55, beatReactivity: 0.55, zoomPulse: 0.12, glowIntensity: 1.0, audioGain: 1.20, bgFpsCap: 60 };
     let st = { active: false, fullscreenOpen: false, liveBgOpen: true, gameMode: false, shaderMode: 2, windowFocused: true, isPlaying: false, hidden: false, winW: 1280, winH: 720, tempo: 120 };
 
     let targetColors = [[0.08, 0.92, 0.65], [0.12, 0.58, 0.96], [0.58, 0.22, 0.95]];
@@ -2964,9 +2973,15 @@
         smoothedDt += (safeDt - smoothedDt) * 0.16;
         const smoothDt = Number.isFinite(smoothedDt) ? smoothedDt : (1.0 / 60.0);
 
+        const gain = Math.max(0.3, Math.min(3.0, Number.isFinite(cfg.audioGain) ? cfg.audioGain : 1.20));
+        const boost = function(v) {
+            const x = Math.max(0, v) * gain;
+            return x <= 0.85 ? x : Math.min(1.0, 0.85 + (1.0 - Math.exp(-(x - 0.85) * 2.2)) * 0.15);
+        };
+
         const hasLiveAudio = (now - liveAudioTs) < 600;
         if (hasLiveAudio) {
-            rawBass = liveBass; rawMid = liveMid; rawHigh = liveHigh; rawBeat = liveBeat;
+            rawBass = boost(liveBass); rawMid = boost(liveMid); rawHigh = boost(liveHigh); rawBeat = boost(liveBeat);
         } else if (!st.isPlaying) {
             rawBass = 0; rawMid = 0.12; rawHigh = 0.08; rawBeat = 0;
         } else {
@@ -3011,7 +3026,7 @@
             for (let i = 0; i < 32; i++) {
                 let targetVal = 0;
                 if (hasLiveAudio) {
-                    targetVal = liveBars[i] * barGain;
+                    targetVal = boost(liveBars[i]) * barGain;
                 } else if (st.isPlaying) {
                     const x = i / 31.0;
                     const env = Math.max(0.18, 1.0 - Math.abs(x - 0.35) * 0.85);
@@ -3322,6 +3337,7 @@
                     beatReactivity: CFG.beatReactivity,
                     zoomPulse: CFG.zoomPulse,
                     glowIntensity: CFG.glowIntensity,
+                    audioGain: CFG.audioGain,
                     bgFpsCap: CFG.bgFpsCap
                 },
                 state: {
@@ -3496,6 +3512,7 @@
         setSlider("agy-sl-smooth", Math.round(CFG.smoothness * 100), `${Math.round(CFG.smoothness * 100)}%`);
         setSlider("agy-sl-speed", Math.round(CFG.flowSpeed * 100), `${CFG.flowSpeed.toFixed(2)}x`);
         setSlider("agy-sl-react", Math.round(CFG.beatReactivity * 100), `${Math.round(CFG.beatReactivity * 100)}%`);
+        setSlider("agy-sl-gain", Math.round(CFG.audioGain * 100), `${Math.round(CFG.audioGain * 100)}%`);
         setSlider("agy-sl-zoom", Math.round(CFG.zoomPulse * 100), `${Math.round(CFG.zoomPulse * 100)}%`);
         setSlider("agy-sl-fgtrans", Math.round(CFG.fgTransparency * 100), `${Math.round(CFG.fgTransparency * 100)}%`);
         setSlider("agy-sl-glow", Math.round(CFG.glowIntensity * 100), `${Math.round(CFG.glowIntensity * 100)}%`);
@@ -3689,6 +3706,14 @@
 
             <div class="agy-slider-row">
                 <div class="agy-slider-label">
+                    <span>Чувствительность звука (Гейн)</span>
+                    <span class="agy-slider-val" id="agy-sl-gain-val">120%</span>
+                </div>
+                <input type="range" class="agy-slider" id="agy-sl-gain" min="30" max="300" step="5" value="120" />
+            </div>
+
+            <div class="agy-slider-row">
+                <div class="agy-slider-label">
                     <span>Сила реакции на бит / басы</span>
                     <span class="agy-slider-val" id="agy-sl-react-val">55%</span>
                 </div>
@@ -3780,7 +3805,7 @@
         const bindSlider = (id, prop, scale = 0.01) => {
             const el = document.getElementById(id);
             el?.addEventListener("input", () => {
-                if (prop !== "fgTransparency" && prop !== "bgFpsCap") CFG.preset = "custom";
+                if (prop !== "fgTransparency" && prop !== "bgFpsCap" && prop !== "audioGain") CFG.preset = "custom";
                 CFG[prop] = parseFloat(el.value) * scale;
                 saveConfig();
                 syncSettingsUI();
@@ -3794,6 +3819,7 @@
         bindSlider("agy-sl-glow", "glowIntensity", 0.01);
         bindSlider("agy-sl-smooth", "smoothness", 0.01);
         bindSlider("agy-sl-speed", "flowSpeed", 0.01);
+        bindSlider("agy-sl-gain", "audioGain", 0.01);
         bindSlider("agy-sl-react", "beatReactivity", 0.01);
         bindSlider("agy-sl-zoom", "zoomPulse", 0.01);
 
