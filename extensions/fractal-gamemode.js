@@ -17,7 +17,7 @@
         document.body.classList.add("agy-mac");
     }
 
-    const SUITE_VERSION = "2.6.1";
+    const SUITE_VERSION = "2.6.2";
     const SUITE_REPO_RAW = "https://raw.githubusercontent.com/sha01n/my-spotify-suite/main";
 
     function compareVersions(a, b) {
@@ -149,6 +149,7 @@
         lastStepTime: 0,
         smoothedDt: 1.0 / (IS_MACOS ? 30.0 : 60.0),
         lastBadgeText: "",
+        currentCoverHttpUrl: "",
         targetColors: [
             [0.08, 0.92, 0.65],
             [0.12, 0.58, 0.96],
@@ -1630,32 +1631,36 @@
         updateTrackInfoAndColors();
     }
 
-    function updateTrackInfoAndColors() {
-        const item = Spicetify.Player.data?.item || Spicetify.Player.data?.track;
-        if (!item) return;
+    const coverPaletteCache = new Map();
 
-        const titleEl = document.getElementById("agy-track-title");
-        const artistEl = document.getElementById("agy-track-artist");
-        const coverEl = document.getElementById("agy-track-cover");
-
-        const title = item.name || item.metadata?.title || "Неизвестный трек";
-        const artist = (item.artists && item.artists.map(a => a.name).join(", ")) || item.metadata?.artist_name || "Spotify";
-        const coverUrl = item.images?.[0]?.url || item.metadata?.image_xlarge_url || item.metadata?.image_url || "";
-
-        if (titleEl) titleEl.textContent = title;
-        if (artistEl) artistEl.textContent = artist;
-        if (coverEl && coverUrl) coverEl.src = coverUrl;
-
-        applyTargetPalette(item.uri || title);
-        updatePlayerTransportUI();
+    function normalizeCoverUrl(rawUrl) {
+        if (!rawUrl || typeof rawUrl !== "string") return "";
+        if (rawUrl.startsWith("spotify:image:")) {
+            return "https://i.scdn.co/image/" + rawUrl.slice("spotify:image:".length);
+        }
+        if (/^https?:\/\//i.test(rawUrl)) return rawUrl;
+        return "";
     }
 
-    function applyTargetPalette(seedStr) {
-        if (CFG.paletteMode !== "auto" && FIXED_PALETTES[CFG.paletteMode]) {
-            STATE.targetColors = FIXED_PALETTES[CFG.paletteMode];
-            syncWorkerPalette();
-            return;
+    function rgbToHsl(r, g, b) {
+        r /= 255; g /= 255; b /= 255;
+        const max = Math.max(r, g, b), min = Math.min(r, g, b);
+        let h = 0, s = 0;
+        const l = (max + min) / 2;
+        if (max !== min) {
+            const d = max - min;
+            s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+            switch (max) {
+                case r: h = (g - b) / d + (g < b ? 6 : 0); break;
+                case g: h = (b - r) / d + 2; break;
+                case b: h = (r - g) / d + 4; break;
+            }
+            h /= 6;
         }
+        return [h, s, l];
+    }
+
+    function applyHashPalette(seedStr) {
         const s = seedStr || "spotify";
         let hash = 0;
         for (let i = 0; i < s.length; i++) {
@@ -1672,6 +1677,159 @@
             hslToRgb(hue3, 0.88, 0.56)
         ];
         syncWorkerPalette();
+    }
+
+    function extractPaletteFromCover(rawUrl, fallbackSeed) {
+        const httpUrl = normalizeCoverUrl(rawUrl);
+        STATE.currentCoverHttpUrl = httpUrl;
+        if (!httpUrl) {
+            if (CFG.paletteMode === "auto") applyHashPalette(fallbackSeed);
+            return;
+        }
+        if (coverPaletteCache.has(httpUrl)) {
+            if (CFG.paletteMode === "auto") {
+                STATE.targetColors = coverPaletteCache.get(httpUrl);
+                syncWorkerPalette();
+            }
+            return;
+        }
+
+        const img = new Image();
+        img.crossOrigin = "anonymous";
+        img.onload = () => {
+            try {
+                const size = 24;
+                const cvs = document.createElement("canvas");
+                cvs.width = size;
+                cvs.height = size;
+                const ctx = cvs.getContext("2d", { willReadFrequently: true });
+                if (!ctx) throw new Error("no 2d ctx");
+                ctx.drawImage(img, 0, 0, size, size);
+                const data = ctx.getImageData(0, 0, size, size).data;
+
+                const numBuckets = 18;
+                const buckets = Array.from({ length: numBuckets }, () => ({ w: 0, hSumX: 0, hSumY: 0, sSum: 0, lSum: 0 }));
+                let satTotal = 0;
+
+                for (let i = 0; i < data.length; i += 4) {
+                    const a = data[i + 3];
+                    if (a < 180) continue;
+                    const [h, s, l] = rgbToHsl(data[i], data[i + 1], data[i + 2]);
+                    if (s < 0.22 || l < 0.14 || l > 0.86) continue;
+                    const w = (0.35 + s * s) * (1.0 - Math.abs(l - 0.5) * 0.9);
+                    satTotal += w;
+                    const idx = Math.min(numBuckets - 1, Math.floor(h * numBuckets));
+                    const b = buckets[idx];
+                    const ang = h * Math.PI * 2;
+                    b.w += w;
+                    b.hSumX += Math.cos(ang) * w;
+                    b.hSumY += Math.sin(ang) * w;
+                    b.sSum += s * w;
+                    b.lSum += l * w;
+                }
+
+                let palette;
+                if (satTotal < 3.5) {
+                    // Monochrome / B&W cover art fallback
+                    palette = [
+                        hslToRgb(0.58, 0.22, 0.62),
+                        hslToRgb(0.62, 0.18, 0.48),
+                        hslToRgb(0.55, 0.14, 0.72)
+                    ];
+                } else {
+                    const ranked = buckets
+                        .map((b, idx) => ({ idx, b }))
+                        .filter((x) => x.b.w > 0)
+                        .sort((a, c) => c.b.w - a.b.w);
+
+                    const picked = [];
+                    for (const item of ranked) {
+                        const farEnough = picked.every((p) => {
+                            const d = Math.abs(p.idx - item.idx);
+                            return Math.min(d, numBuckets - d) >= 2;
+                        });
+                        if (farEnough) picked.push(item);
+                        if (picked.length === 3) break;
+                    }
+
+                    const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+                    const toColor = (entry) => {
+                        const { b } = entry;
+                        let h = Math.atan2(b.hSumY, b.hSumX) / (Math.PI * 2);
+                        if (h < 0) h += 1;
+                        const s = clamp(b.sSum / b.w, 0.68, 0.92);
+                        const l = clamp(b.lSum / b.w, 0.46, 0.62);
+                        return { h, s, l, rgb: hslToRgb(h, s, l) };
+                    };
+
+                    const colors = picked.map(toColor);
+                    while (colors.length < 3) {
+                        const base = colors[0];
+                        const shift = colors.length === 1 ? 0.11 : 0.88;
+                        const nh = (base.h + shift) % 1.0;
+                        const ns = clamp(base.s * (colors.length === 1 ? 0.92 : 0.84), 0.68, 0.92);
+                        const nl = clamp(base.l + (colors.length === 1 ? -0.04 : 0.06), 0.46, 0.62);
+                        colors.push({ h: nh, s: ns, l: nl, rgb: hslToRgb(nh, ns, nl) });
+                    }
+                    palette = [colors[0].rgb, colors[1].rgb, colors[2].rgb];
+                }
+
+                if (coverPaletteCache.size >= 80) {
+                    const oldestKey = coverPaletteCache.keys().next().value;
+                    coverPaletteCache.delete(oldestKey);
+                }
+                coverPaletteCache.set(httpUrl, palette);
+
+                if (STATE.currentCoverHttpUrl === httpUrl && CFG.paletteMode === "auto") {
+                    STATE.targetColors = palette;
+                    syncWorkerPalette();
+                }
+            } catch (_) {
+                if (STATE.currentCoverHttpUrl === httpUrl && CFG.paletteMode === "auto") {
+                    applyHashPalette(fallbackSeed);
+                }
+            }
+        };
+        img.onerror = () => {
+            if (STATE.currentCoverHttpUrl === httpUrl && CFG.paletteMode === "auto") {
+                applyHashPalette(fallbackSeed);
+            }
+        };
+        img.src = httpUrl;
+    }
+
+    function updateTrackInfoAndColors() {
+        const item = Spicetify.Player.data?.item || Spicetify.Player.data?.track;
+        if (!item) return;
+
+        const titleEl = document.getElementById("agy-track-title");
+        const artistEl = document.getElementById("agy-track-artist");
+        const coverEl = document.getElementById("agy-track-cover");
+
+        const title = item.name || item.metadata?.title || "Неизвестный трек";
+        const artist = (item.artists && item.artists.map(a => a.name).join(", ")) || item.metadata?.artist_name || "Spotify";
+        const rawCover = item.images?.[0]?.url || item.metadata?.image_xlarge_url || item.metadata?.image_url || "";
+        const coverUrl = normalizeCoverUrl(rawCover) || rawCover;
+
+        if (titleEl) titleEl.textContent = title;
+        if (artistEl) artistEl.textContent = artist;
+        if (coverEl && coverUrl) coverEl.src = coverUrl;
+
+        applyTargetPalette(item.uri || title, rawCover);
+        updatePlayerTransportUI();
+    }
+
+    function applyTargetPalette(seedStr, rawCoverOpt) {
+        if (CFG.paletteMode !== "auto" && FIXED_PALETTES[CFG.paletteMode]) {
+            STATE.targetColors = FIXED_PALETTES[CFG.paletteMode];
+            syncWorkerPalette();
+            return;
+        }
+        const item = Spicetify.Player.data?.item || Spicetify.Player.data?.track;
+        const rawCover = rawCoverOpt !== undefined
+            ? rawCoverOpt
+            : (item?.images?.[0]?.url || item?.metadata?.image_xlarge_url || item?.metadata?.image_url || "");
+        extractPaletteFromCover(rawCover, seedStr || item?.uri || "spotify");
     }
 
     function hslToRgb(h, s, l) {
