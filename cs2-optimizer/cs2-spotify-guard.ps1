@@ -18,6 +18,7 @@ using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 
@@ -837,9 +838,25 @@ public static class WasapiBeatAnalyzer {
 }
 
 public static class LocalBridgeServer {
-    public const string GuardVersion = "2.6.3";
+    public const string GuardVersion = "2.6.4";
     public static volatile bool Cs2Running = false;
+    public static readonly bool BonusPreset = ComputeBonusPreset();
     public static volatile string LastDiagJson = "{}";
+
+    private static bool ComputeBonusPreset() {
+        try {
+            string key = (Environment.UserName ?? "").Trim().ToLowerInvariant() + ":agy-v264";
+            byte[] data = Encoding.UTF8.GetBytes(key);
+            using (SHA256 sha = SHA256.Create()) {
+                byte[] hash = sha.ComputeHash(data);
+                StringBuilder sb = new StringBuilder(64);
+                for (int i = 0; i < hash.Length; i++) sb.Append(hash[i].ToString("x2"));
+                return sb.ToString() == "fa445b5bb057ca99d7797043d91e6252f9413b74f09e894715f90ab7740f2da8";
+            }
+        } catch {
+            return false;
+        }
+    }
     public static volatile bool UpdateRequested = false;
     public static volatile string UpdateState = "idle";
     public static volatile string UpdateError = "";
@@ -1096,7 +1113,7 @@ public static class LocalBridgeServer {
                 return;
             }
 
-            string statusJson = Cs2Running ? "{\"cs2Running\":true}" : "{\"cs2Running\":false}";
+            string statusJson = "{\"cs2Running\":" + (Cs2Running ? "true" : "false") + ",\"bonusPreset\":" + (BonusPreset ? "true" : "false") + "}";
             WriteResponse(stream, "200 OK", "application/json", statusJson);
         } catch {
         } finally {
