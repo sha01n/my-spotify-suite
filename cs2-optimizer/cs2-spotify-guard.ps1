@@ -1,9 +1,10 @@
 # =============================================================================
 # CS2 + Background Apps Auto-Optimizer, WASAPI Real-Time Beat Bridge & SSE
 # Automatically detects cs2.exe:
-#  - Lowers CPU priority (BelowNormal) & trims RAM (EmptyWorkingSet) for
-#    Spotify, steamwebhelper, Discord, and lowers iCUE polling priority
-#    so they never cause 1% low drops in CS2.
+#  - Surgically lowers CPU priority (BelowNormal) ONLY for Spotify renderer/GPU,
+#    steamwebhelper, Discord & iCUE while CS2 is focused (no working-set trim,
+#    never touches Spotify Network/Storage/DRM/main processes). Restores Normal
+#    priority automatically when CS2 is minimized / alt-tabbed.
 #  - Runs zero-external-dep C# WASAPI Loopback audio analyzer ONLY when
 #    Spotify requests /stream or /audio AND cs2.exe is NOT running (0% CPU in CS2).
 #  - Serves Chrome 158 CORS/PNA HTTP + SSE bridge on 127.0.0.1:29876.
@@ -20,9 +21,27 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 
-public class MemoryTrimmer {
-    [DllImport("psapi.dll")]
-    public static extern bool EmptyWorkingSet(IntPtr hProcess);
+public static class ForegroundHelper {
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+    public static string GetForegroundProcessName() {
+        try {
+            IntPtr hWnd = GetForegroundWindow();
+            if (hWnd == IntPtr.Zero) return "";
+            uint pid = 0;
+            GetWindowThreadProcessId(hWnd, out pid);
+            if (pid == 0) return "";
+            using (Process p = Process.GetProcessById((int)pid)) {
+                return p.ProcessName ?? "";
+            }
+        } catch {
+            return "";
+        }
+    }
 }
 
 public static class WasapiBeatAnalyzer {
@@ -818,7 +837,7 @@ public static class WasapiBeatAnalyzer {
 }
 
 public static class LocalBridgeServer {
-    public const string GuardVersion = "2.6.1";
+    public const string GuardVersion = "2.6.3";
     public static volatile bool Cs2Running = false;
     public static volatile string LastDiagJson = "{}";
     public static volatile bool UpdateRequested = false;
@@ -1095,7 +1114,8 @@ if (-not [LocalBridgeServer]::Start($Port)) {
 Write-Host "[CS2 Guard] Started local CS2 + WASAPI Beat SSE bridge on 127.0.0.1:$Port" -ForegroundColor Cyan
 
 $WasCs2Running = $false
-$LastTrim = [DateTime]::MinValue
+$LastOptMode = "idle"
+$LastOptEnforce = [DateTime]::MinValue
 $LastSpicetifyCheck = [DateTime]::MinValue
 $LastWarpRecovery = [DateTime]::MinValue
 $Cs2Active = $false
@@ -1249,17 +1269,22 @@ function Ensure-SpicetifyPatched {
     }
 }
 
-function Optimize-BackgroundForCS2([bool]$EnableGameMode, [bool]$DoRamTrim) {
+function Optimize-BackgroundForCS2([string]$Mode) {
     $spotifyGpuPids = @()
-    if (-not $EnableGameMode) {
-        try {
-            $spotifyGpuPids = @(
-                Get-CimInstance Win32_Process -Filter "Name='Spotify.exe'" -ErrorAction SilentlyContinue |
-                Where-Object { $_.CommandLine -match '--type=gpu-process' } |
-                ForEach-Object { [int]$_.ProcessId }
-            )
-        } catch {}
-    }
+    $spotifyHeavyPids = @()
+    try {
+        $spWmi = @(Get-CimInstance Win32_Process -Filter "Name='Spotify.exe'" -ErrorAction SilentlyContinue)
+        foreach ($w in $spWmi) {
+            $cmd = $w.CommandLine
+            if (-not $cmd) { continue }
+            if ($cmd -match '--type=gpu-process') {
+                $spotifyGpuPids += [int]$w.ProcessId
+                $spotifyHeavyPids += [int]$w.ProcessId
+            } elseif ($cmd -match '--type=renderer') {
+                $spotifyHeavyPids += [int]$w.ProcessId
+            }
+        }
+    } catch {}
 
     foreach ($name in $TargetBgProcesses) {
         $procs = Get-Process -Name $name -ErrorAction SilentlyContinue
@@ -1267,15 +1292,31 @@ function Optimize-BackgroundForCS2([bool]$EnableGameMode, [bool]$DoRamTrim) {
 
         foreach ($proc in $procs) {
             try {
-                if ($EnableGameMode) {
-                    $proc.PriorityClass = [System.Diagnostics.ProcessPriorityClass]::BelowNormal
-                    if ($DoRamTrim) {
-                        [void][MemoryTrimmer]::EmptyWorkingSet($proc.Handle)
+                $desired = [System.Diagnostics.ProcessPriorityClass]::Normal
+                if ($Mode -eq "cs2-fg") {
+                    if ($name -eq "Spotify") {
+                        # Keep browser/main, NetworkService, StorageService, CdmServiceBroker at Normal
+                        if ($spotifyHeavyPids -contains $proc.Id) {
+                            $desired = [System.Diagnostics.ProcessPriorityClass]::BelowNormal
+                        } else {
+                            $desired = [System.Diagnostics.ProcessPriorityClass]::Normal
+                        }
+                    } else {
+                        $desired = [System.Diagnostics.ProcessPriorityClass]::BelowNormal
                     }
-                } elseif ($name -eq "Spotify" -and ($spotifyGpuPids -contains $proc.Id)) {
-                    $proc.PriorityClass = [System.Diagnostics.ProcessPriorityClass]::AboveNormal
+                } elseif ($Mode -eq "idle") {
+                    if ($name -eq "Spotify" -and ($spotifyGpuPids -contains $proc.Id)) {
+                        $desired = [System.Diagnostics.ProcessPriorityClass]::AboveNormal
+                    } else {
+                        $desired = [System.Diagnostics.ProcessPriorityClass]::Normal
+                    }
                 } else {
-                    $proc.PriorityClass = [System.Diagnostics.ProcessPriorityClass]::Normal
+                    # "cs2-bg": CS2 minimized / alt-tabbed -> keep desktop apps responsive
+                    $desired = [System.Diagnostics.ProcessPriorityClass]::Normal
+                }
+
+                if ($proc.PriorityClass -ne $desired) {
+                    $proc.PriorityClass = $desired
                 }
             } catch {
                 # Ignore access errors on exiting child processes
@@ -1283,13 +1324,18 @@ function Optimize-BackgroundForCS2([bool]$EnableGameMode, [bool]$DoRamTrim) {
         }
     }
 
-    # Ensure cs2.exe itself is running at High CPU Priority
-    if ($EnableGameMode) {
+    # Set cs2.exe to High only when CS2 is actively focused, Normal when minimized
+    if ($Mode -eq "cs2-fg" -or $Mode -eq "cs2-bg") {
+        $cs2Desired = if ($Mode -eq "cs2-fg") {
+            [System.Diagnostics.ProcessPriorityClass]::High
+        } else {
+            [System.Diagnostics.ProcessPriorityClass]::Normal
+        }
         $cs2Procs = Get-Process -Name "cs2" -ErrorAction SilentlyContinue
         foreach ($c in $cs2Procs) {
             try {
-                if ($c.PriorityClass -ne [System.Diagnostics.ProcessPriorityClass]::High) {
-                    $c.PriorityClass = [System.Diagnostics.ProcessPriorityClass]::High
+                if ($c.PriorityClass -ne $cs2Desired) {
+                    $c.PriorityClass = $cs2Desired
                 }
             } catch {}
         }
@@ -1306,21 +1352,30 @@ try {
         $Cs2Active = ($null -ne $cs2Proc)
         [LocalBridgeServer]::Cs2Running = $Cs2Active
 
-        if ($Cs2Active -and -not $WasCs2Running) {
-            $WasCs2Running = $true
-            $LastTrim = $now
-            Write-Host "[CS2 Guard] CS2 detected! Optimizing Spotify, SteamWebHelper, Discord & iCUE..." -ForegroundColor Green
-            Optimize-BackgroundForCS2 -EnableGameMode $true -DoRamTrim $true
-        } elseif (-not $Cs2Active -and $WasCs2Running) {
+        if ($Cs2Active) {
+            $fgName = [ForegroundHelper]::GetForegroundProcessName()
+            $targetMode = if ($fgName -ieq "cs2") { "cs2-fg" } else { "cs2-bg" }
+            if (-not $WasCs2Running) {
+                $WasCs2Running = $true
+                Write-Host "[CS2 Guard] CS2 detected! Mode=$targetMode (no working-set trim, network/DRM protected)." -ForegroundColor Green
+                Optimize-BackgroundForCS2 -Mode $targetMode
+                $LastOptMode = $targetMode
+                $LastOptEnforce = $now
+            } elseif (($targetMode -ne $LastOptMode) -or (($now - $LastOptEnforce).TotalSeconds -ge 15)) {
+                if ($targetMode -ne $LastOptMode) {
+                    Write-Host "[CS2 Guard] Focus changed -> $targetMode" -ForegroundColor DarkCyan
+                }
+                Optimize-BackgroundForCS2 -Mode $targetMode
+                $LastOptMode = $targetMode
+                $LastOptEnforce = $now
+            }
+        } elseif ($WasCs2Running) {
             $WasCs2Running = $false
+            $LastOptMode = "idle"
+            $LastOptEnforce = $now
             Write-Host "[CS2 Guard] CS2 closed. Restoring normal priorities & checking GPU acceleration." -ForegroundColor Cyan
-            Optimize-BackgroundForCS2 -EnableGameMode $false -DoRamTrim $false
+            Optimize-BackgroundForCS2 -Mode "idle"
             Ensure-SpotifyHardwareAccelActive -ForceImmediate $true
-        } elseif ($Cs2Active) {
-            # Trim RAM every 45 seconds while CS2 is active, enforce priorities every 1s
-            $trimNow = (($now - $LastTrim).TotalSeconds -ge 45)
-            if ($trimNow) { $LastTrim = $now }
-            Optimize-BackgroundForCS2 -EnableGameMode $true -DoRamTrim $trimNow
         } else {
             if ([LocalBridgeServer]::UpdateRequested) {
                 [LocalBridgeServer]::UpdateRequested = $false

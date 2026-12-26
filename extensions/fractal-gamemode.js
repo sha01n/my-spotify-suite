@@ -17,7 +17,7 @@
         document.body.classList.add("agy-mac");
     }
 
-    const SUITE_VERSION = "2.6.2";
+    const SUITE_VERSION = "2.6.3";
     const SUITE_REPO_RAW = "https://raw.githubusercontent.com/sha01n/my-spotify-suite/main";
 
     function compareVersions(a, b) {
